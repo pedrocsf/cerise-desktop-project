@@ -2,7 +2,7 @@ import ipaddress
 import json
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -49,6 +49,9 @@ KIND_DNS_RESPONSE = "dns_response"
 KIND_ARP = "arp"
 KIND_SENSOR_TAMPER = "sensor_tamper"
 KIND_AUTH_FAILURE = "auth_failure"
+KIND_NET_LISTEN = "net_listen"
+KIND_MEM_EXEC = "mem_exec"
+KIND_DNS_PROC = "dns_proc"
 
 FLAG_CHMOD_CALLED = "CHMOD_CALLED"
 FLAG_ROOT_TRANSITION = "ROOT_TRANSITION"
@@ -58,6 +61,7 @@ FLAG_ACCESS_WRITE = "ACCESS_WRITE"
 FLAG_ACCESS_READ_WRITE = "ACCESS_RDWR"
 FLAG_TCP_SYN = "TCP_SYN"
 FLAG_TCP_RST = "TCP_RST"
+FLAG_TCP_LISTEN = "TCP_LISTEN"
 FLAG_PERSISTENCE_WRITE = "PERSISTENCE_WRITE"
 FLAG_MASS_FILE_OPS = "MASS_FILE_OPS"
 FLAG_SENSOR_TAMPER = "SENSOR_TAMPER"
@@ -65,6 +69,15 @@ TAMPER_TARGET_LIMIT = 80
 AUTH_REASON_LIMIT = 40
 AUTH_FAILURE_EVENT_NAME = "auth_fail"
 TAMPER_EVENT_NAME = "sensor_tamper"
+NET_CONN_EVENT_NAME = "net_conn"
+NET_LISTEN_EVENT_NAME = "net_listen"
+MEM_EXEC_EVENT_NAME = "mem_exec"
+DNS_PROC_EVENT_NAME = "dns_proc"
+CHMOD_AGG_EVENT_NAME = "chmod_agg"
+DNS_PORT = 53
+RESOLVED_COMM = "systemd-resolved"
+RESOLVED_COMMS = frozenset({RESOLVED_COMM, "systemd-resolve"})
+DNS_MAX_PIDS_LISTED = 3
 AUTH_WARNING_NOTE = (
     "The telemetry channel may be under forgery or replay by the malware; "
     "treat the batch contents with suspicion and say so in the analysis."
@@ -241,6 +254,7 @@ class ParsedEvent:
     detail: str = ""
     sequence: Optional[int] = None
     alive: Optional[bool] = None
+    extra_target: str = ""
 
 
 @dataclass
@@ -447,10 +461,95 @@ def _parse_auth_failure_json(raw: str, payload: dict) -> ParsedEvent:
     )
 
 
+def _net_conn_target(ip: str, port: Optional[int]) -> str:
+    if port is None:
+        return ip
+    if ":" in ip:
+        return f"[{ip}]:{port}"
+    return f"{ip}:{port}"
+
+
+def _net_conn_flags(raw_flag, ip: str) -> Tuple[str, ...]:
+    flags: List[str] = []
+    if isinstance(raw_flag, str):
+        cleaned = raw_flag.strip()
+        if cleaned:
+            flags.append(cleaned)
+    if _is_global_address(ip) and FLAG_EXTERNAL_DEST not in flags:
+        flags.append(FLAG_EXTERNAL_DEST)
+    return tuple(flags)
+
+
+def _parse_net_conn_json(raw: str, payload: dict) -> Optional[ParsedEvent]:
+    raw_ip = payload.get("ip")
+    if not isinstance(raw_ip, str):
+        return None
+    ip = raw_ip.strip()
+    if not ip:
+        return None
+    port = _to_int(payload.get("port"))
+    return ParsedEvent(
+        source=SOURCE_EBPF, sensor=SENSOR_NETWORK_SUSPICIOUS, kind=KIND_NETWORK_CONNECT,
+        comm=str(payload.get("c") or ""), pid=_to_int(payload.get("p")), ppid=_to_int(payload.get("pp")),
+        uid=_to_int(payload.get("u")), target=_net_conn_target(ip, port),
+        flags=_net_conn_flags(payload.get("f"), ip), raw=raw, dst_ip=ip, dst_port=port,
+    )
+
+
+def _parse_net_listen_json(raw: str, payload: dict) -> ParsedEvent:
+    port = _to_int(payload.get("port"))
+    return ParsedEvent(
+        source=SOURCE_EBPF, sensor=SENSOR_NETWORK_SUSPICIOUS, kind=KIND_NET_LISTEN,
+        comm=str(payload.get("c") or ""), pid=_to_int(payload.get("p")), ppid=_to_int(payload.get("pp")),
+        uid=_to_int(payload.get("u")), target=f"tcp:{port}" if port is not None else "",
+        flags=(FLAG_TCP_LISTEN,), raw=raw, dst_port=port,
+    )
+
+
+def _parse_mem_exec_json(raw: str, payload: dict) -> ParsedEvent:
+    op = str(payload.get("op") or "")
+    return ParsedEvent(
+        source=SOURCE_EBPF, sensor=SENSOR_FILELESS, kind=KIND_MEM_EXEC,
+        comm=str(payload.get("c") or ""), pid=_to_int(payload.get("p")), ppid=_to_int(payload.get("pp")),
+        uid=_to_int(payload.get("u")), target=op, detail=op, raw=raw,
+    )
+
+
+def _parse_dns_proc_json(raw: str, payload: dict) -> Optional[ParsedEvent]:
+    raw_comm = payload.get("c")
+    comm = raw_comm.strip() if isinstance(raw_comm, str) else ""
+    src_port = _to_int(payload.get("sp"))
+    if not comm or src_port is None or src_port <= 0:
+        return None
+    return ParsedEvent(
+        source=SOURCE_EBPF, sensor=SENSOR_NETWORK_SUSPICIOUS, kind=KIND_DNS_PROC,
+        comm=comm, pid=_to_int(payload.get("p")), uid=_to_int(payload.get("u")),
+        src_port=src_port, raw=raw,
+    )
+
+
+def _parse_chmod_agg_json(raw: str, payload: dict) -> Optional[ParsedEvent]:
+    count = _to_int(payload.get("n"))
+    if count is None or count < 1:
+        return None
+    return ParsedEvent(
+        source=SOURCE_EBPF, sensor=SENSOR_SUSPICIOUS_EXEC, kind=KIND_CHMOD,
+        comm=str(payload.get("c") or ""), pid=_to_int(payload.get("p")), ppid=_to_int(payload.get("pp")),
+        uid=_to_int(payload.get("u")), target=str(payload.get("first") or ""),
+        extra_target=str(payload.get("last") or ""), flags=(FLAG_CHMOD_CALLED,),
+        count=count, raw=raw, detail="",
+    )
+
+
 EBPF_CUSTOM_PARSERS = {
     TAMPER_EVENT_NAME: _parse_sensor_tamper_json,
     AUTH_FAILURE_EVENT_NAME: _parse_auth_failure_json,
     HEARTBEAT_EVENT_NAME: _parse_heartbeat_json,
+    NET_CONN_EVENT_NAME: _parse_net_conn_json,
+    NET_LISTEN_EVENT_NAME: _parse_net_listen_json,
+    MEM_EXEC_EVENT_NAME: _parse_mem_exec_json,
+    DNS_PROC_EVENT_NAME: _parse_dns_proc_json,
+    CHMOD_AGG_EVENT_NAME: _parse_chmod_agg_json,
     "persistence": _parse_persistence_json,
     "mass_file_ops": _parse_mass_file_ops_json,
 }
@@ -650,7 +749,7 @@ def _is_supervisor_ebpf_event(event: ParsedEvent, supervisor_pids: frozenset) ->
 
 
 def is_control_noise(event: ParsedEvent, supervisor_pids: frozenset = frozenset()) -> bool:
-    if event.kind in (KIND_BANNER, KIND_HEARTBEAT):
+    if event.kind in (KIND_BANNER, KIND_HEARTBEAT, KIND_DNS_PROC):
         return True
     if _is_monitoring_comm(event.comm):
         return True
@@ -691,8 +790,25 @@ def event_signature(event: ParsedEvent) -> str:
     return SIGNATURE_SEPARATOR.join(parts)
 
 
+def _correlate_dns_processes(events: List[ParsedEvent]) -> List[ParsedEvent]:
+    port_map: Dict[int, Tuple[str, Optional[int], Optional[int]]] = {}
+    for event in events:
+        if event.kind == KIND_DNS_PROC and event.comm not in RESOLVED_COMMS and event.src_port is not None:
+            port_map[event.src_port] = (event.comm, event.pid, event.uid)
+    if not port_map:
+        return events
+    correlated: List[ParsedEvent] = []
+    for event in events:
+        if event.kind == KIND_DNS_QUERY and event.dst_port == DNS_PORT and event.src_port in port_map:
+            comm, pid, uid = port_map[event.src_port]
+            correlated.append(replace(event, comm=comm, pid=pid, uid=uid, cmdline=""))
+            continue
+        correlated.append(event)
+    return correlated
+
+
 def _is_signature_candidate(event: ParsedEvent) -> bool:
-    return event.kind not in (KIND_UNPARSED, KIND_LOST_EVENTS, KIND_BANNER, KIND_HEARTBEAT)
+    return event.kind not in (KIND_UNPARSED, KIND_LOST_EVENTS, KIND_BANNER, KIND_HEARTBEAT, KIND_DNS_PROC)
 
 
 class BaselineProfile:
@@ -703,6 +819,7 @@ class BaselineProfile:
     def from_events(cls, lines: Iterable[str], known_monitor_pids: Iterable[int] = frozenset()) -> "BaselineProfile":
         events = [parse_event(line) for line in lines if line and line.strip()]
         supervisor_pids = _collect_supervisor_pids(events) | frozenset(known_monitor_pids)
+        events = _correlate_dns_processes(events)
         signatures = (
             event_signature(event) for event in events
             if _is_signature_candidate(event) and not is_control_noise(event, supervisor_pids)
@@ -830,6 +947,8 @@ class _Group:
         self._add_time(event.time)
         if self.source != SOURCE_NETWORK:
             self._add_target(event.target)
+            if event.extra_target and event.extra_target != event.target:
+                self._add_target(event.extra_target)
 
     def _add_time(self, clock: Optional[str]) -> None:
         if clock is None:
@@ -889,12 +1008,24 @@ def _partial_baseline_note(group: _Group) -> str:
     return f" [partly baseline: {group.baseline_hits}/{group.count} events]"
 
 
+def _dns_pid_segment(group: _Group) -> str:
+    if group.kind != KIND_DNS_QUERY or not group.pids:
+        return ""
+    ordered = sorted(group.pids)
+    if len(ordered) == 1:
+        return f"pid={ordered[0]}"
+    return "pids=" + ",".join(str(pid) for pid in ordered[:DNS_MAX_PIDS_LISTED])
+
+
 def _network_headline(rank: int, group: _Group) -> str:
     segments = [f"#{rank} network/{group.kind} {_clip(group.network_target, TARGET_MAX_CHARS)}"]
     process = group.comm or "-"
     if group.cmdline:
         process += f' cmdline="{_clip(group.cmdline, TARGET_MAX_CHARS)}"'
     segments.append(f"proc={process}")
+    dns_pids = _dns_pid_segment(group)
+    if dns_pids:
+        segments.append(dns_pids)
     if group.flag:
         segments.append(f"flags={group.flag}")
     segments.append(f"count={group.count}")
@@ -1234,6 +1365,7 @@ def build_digest(
     silent_sensors = _silent_sensors(sensor_health, expected_sensors)
     discovered_pids = _collect_supervisor_pids(events)
     noise_pids = discovered_pids | frozenset(known_monitor_pids)
+    events = _correlate_dns_processes(events)
     grouped, noise_count, lost = _aggregate(events, baseline, noise_pids)
     groups = list(grouped.values())
     stats = _build_stats(events, groups, noise_count, lost, discovered_pids)

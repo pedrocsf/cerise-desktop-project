@@ -32,6 +32,11 @@ from search_enrichment import (
     format_search_block,
     get_reputation_providers,
 )
+from report_pdf import (
+    ReportBuildError,
+    build_analysis_report,
+    build_analysis_tex,
+)
 
 SERIAL_PORTS_FILE = "serial_ports.list"
 BATCH_INTERVAL = 30
@@ -254,6 +259,21 @@ PROCESS_TREE_EVENTS = 100
 UNPARSED_FALLBACK_SHARE = 0.5
 EXTERNAL_FALLBACK_HEADER = "== RAW LOG TAIL (last {count} lines; most lines were not recognised as MalTrace telemetry) =="
 BATCH_STATUS_COMPLETE = "complete"
+REPORT_CACHE_KEY = "report_cache"
+REPORT_MAX_CONCURRENT_BUILDS = 2
+REPORT_BUILD_TIMEOUT_SECONDS = 30
+REPORT_FORMAT_PDF = "pdf"
+REPORT_FORMAT_TEX = "tex"
+REPORT_SUFFIX_FORMATS = {
+    "report.pdf": REPORT_FORMAT_PDF,
+    "report.tex": REPORT_FORMAT_TEX,
+}
+REPORT_CONTENT_TYPES = {
+    REPORT_FORMAT_PDF: "application/pdf",
+    REPORT_FORMAT_TEX: "application/x-tex; charset=utf-8",
+}
+REPORT_ERROR_DETAILS_MAX_CHARS = 600
+report_build_semaphore = threading.Semaphore(REPORT_MAX_CONCURRENT_BUILDS)
 
 rag_retriever = None
 rag_ready = threading.Event()
@@ -1124,12 +1144,61 @@ def unique_lines_text(events):
     return "\n".join(dict.fromkeys(events))
 
 
+def _public_batch_dict(batch):
+    return {k: v for k, v in batch.items() if k != REPORT_CACHE_KEY}
+
+
+def _public_llm_info_locked():
+    return {k: v for k, v in state.llm_config.items() if k != "api_key"}
+
+
+def _find_batch_locked(batch_id, external):
+    collection = state.external_batches if external else state.batches
+    return next((b for b in collection if b["id"] == batch_id), None)
+
+
+def _get_cached_report(batch_id, external, expected_response, fmt):
+    with state.lock:
+        batch = _find_batch_locked(batch_id, external)
+        if batch is None or batch.get("response") != expected_response:
+            return None
+        return (batch.get(REPORT_CACHE_KEY) or {}).get(fmt)
+
+
+def _store_report_cache(batch_id, external, expected_response, updates):
+    with state.lock:
+        batch = _find_batch_locked(batch_id, external)
+        if batch is None:
+            return
+        if batch.get("status") != BATCH_STATUS_COMPLETE:
+            return
+        if batch.get("response") != expected_response:
+            return
+        cache = batch.setdefault(REPORT_CACHE_KEY, {})
+        cache.update(updates)
+
+
+def _parse_report_route(path_only):
+    if not path_only.startswith("/"):
+        return None
+    parts = path_only[1:].split("/")
+    if len(parts) != 4 or parts[0] != "api":
+        return None
+    if parts[1] not in ("batch", "external"):
+        return None
+    fmt = REPORT_SUFFIX_FORMATS.get(parts[3])
+    if fmt is None:
+        return None
+    return parts[2], fmt, parts[1] == "external"
+
+
 def fail_batch(batch, error, sse):
     with state.lock:
         batch["response"] = f"Error: could not build the batch summary: {type(error).__name__}: {error}"
         batch["status"] = "error"
         batch["factual_warnings"] = []
         batch["attack"] = None
+        batch.pop(REPORT_CACHE_KEY, None)
     sse("analysis_done", {
         "batch_id": batch["id"],
         "status": batch["status"],
@@ -1220,6 +1289,8 @@ def incident_context_text():
 def run_analysis(batch, force_manual_search=False, external=False):
     chan = external_channel if external else state
     sse = (lambda name, data: broadcast_sse("ext_" + name, data)) if external else broadcast_sse
+    with state.lock:
+        batch.pop(REPORT_CACHE_KEY, None)
     try:
         if external:
             digest = build_digest(batch["events"], baseline=None)
@@ -1240,7 +1311,11 @@ def run_analysis(batch, force_manual_search=False, external=False):
         chan.analysis_tokens = 0
         chan.analysis_start_time = time.time()
         batch["status"] = "analyzing"
+        batch["digest_text"] = digest.text
         batch["digest_stats"] = digest.stats
+        batch["llm_provider"] = state.llm_config.get("provider", "")
+        batch["llm_model"] = state.llm_config.get("model", "")
+        batch.pop(REPORT_CACHE_KEY, None)
 
     sse("analysis_start", {"batch_id": batch["id"]})
 
@@ -1332,6 +1407,7 @@ def run_analysis(batch, force_manual_search=False, external=False):
                 batch["factual_warnings"] = []
                 batch["attack"] = None
             batch["duration"] = duration
+            batch.pop(REPORT_CACHE_KEY, None)
 
         if not external and batch["status"] == BATCH_STATUS_COMPLETE:
             record_incident(batch["id"], text)
@@ -1345,6 +1421,10 @@ def run_analysis(batch, force_manual_search=False, external=False):
             "factual_warnings": batch["factual_warnings"],
             "attack": batch["attack"],
         })
+
+    with state.lock:
+        batch["llm_provider"] = state.llm_config.get("provider", "")
+        batch["llm_model"] = state.llm_config.get("model", "")
 
     send_to_llm(prompt, on_token, on_done)
 
@@ -1391,6 +1471,12 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        path_only, _, query = self.path.partition("?")
+        report_route = _parse_report_route(path_only)
+        if report_route is not None:
+            raw_id, fmt, external = report_route
+            self.dispatch_analysis_report(raw_id, fmt, external, query)
+            return
         if self.path == "/":
             self.serve_dashboard()
         elif self.path == "/api/status":
@@ -1408,16 +1494,17 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
                     "search_performed": bool((b.get("search") or {}).get("performed")),
                 } for b in state.batches]
             self.send_json(batch_list)
-        elif self.path.startswith("/api/batch/"):
+        elif path_only.startswith("/api/batch/"):
             try:
-                batch_id = int(self.path.split("/")[-1])
+                batch_id = int(path_only.split("/")[-1])
             except ValueError:
                 self.send_json({"error": "Invalid batch ID"}, 400)
                 return
             with state.lock:
                 batch = next((b for b in state.batches if b["id"] == batch_id), None)
-            if batch:
-                self.send_json(batch)
+                payload = _public_batch_dict(batch) if batch else None
+            if payload:
+                self.send_json(payload)
             else:
                 self.send_json({"error": "Batch not found"}, 404)
         elif self.path == "/api/external":
@@ -1435,16 +1522,17 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
                     "search_performed": bool((b.get("search") or {}).get("performed")),
                 } for b in state.external_batches]
             self.send_json(items)
-        elif self.path.startswith("/api/external/"):
+        elif path_only.startswith("/api/external/"):
             try:
-                batch_id = int(self.path.split("/")[-1])
+                batch_id = int(path_only.split("/")[-1])
             except ValueError:
                 self.send_json({"error": "Invalid batch ID"}, 400)
                 return
             with state.lock:
                 batch = next((b for b in state.external_batches if b["id"] == batch_id), None)
-            if batch:
-                self.send_json(batch)
+                payload = _public_batch_dict(batch) if batch else None
+            if payload:
+                self.send_json(payload)
             else:
                 self.send_json({"error": "Batch not found"}, 404)
         elif self.path == "/api/export/batches.zip":
@@ -1839,13 +1927,18 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
                 return
             with state.lock:
                 batch = next((b for b in state.external_batches if b["id"] == batch_id), None)
+                if batch and batch["status"] in ("complete", "error"):
+                    batch["status"] = "queued"
+                    batch.pop(REPORT_CACHE_KEY, None)
+                    requeued = True
+                else:
+                    requeued = False
             if not batch:
                 self.send_json({"error": "Batch not found"}, 404)
                 return
-            if batch["status"] not in ("complete", "error"):
+            if not requeued:
                 self.send_json({"error": "Batch is still being analyzed"}, 409)
                 return
-            batch["status"] = "queued"
             broadcast_sse("ext_batch_requeued", {"id": batch["id"], "status": "queued"})
             external_queue.put((batch, True))
             self.send_json({"status": "queued"})
@@ -1860,21 +1953,112 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
                 return
             with state.lock:
                 batch = next((b for b in state.batches if b["id"] == batch_id), None)
+                if batch and batch["status"] in ("complete", "error"):
+                    batch["status"] = "queued"
+                    batch.pop(REPORT_CACHE_KEY, None)
+                    requeued = True
+                else:
+                    requeued = False
             if not batch:
                 self.send_json({"error": "Batch not found"}, 404)
                 return
-            if batch["status"] not in ("complete", "error"):
+            if not requeued:
                 self.send_json({"error": "Batch is still being analyzed"}, 409)
                 return
-            batch["status"] = "queued"
             broadcast_sse("batch_requeued", {"id": batch["id"], "status": "queued"})
             analysis_queue.put((batch, True))
             self.send_json({"status": "queued"})
         else:
             self.send_error(404)
+
+    def dispatch_analysis_report(self, raw_id, fmt, external, query):
+        try:
+            batch_id = int(raw_id)
+        except ValueError:
+            self.send_json({"error": "Invalid batch id"}, 400)
+            return
+        params = urllib.parse.parse_qs(query)
+        inline = params.get("inline", [""])[0].lower() in ("1", "true")
+        self.handle_analysis_report(batch_id, fmt, external, inline)
+
+    def _snapshot_report_inputs(self, batch_id, fmt, external):
+        with state.lock:
+            batch = _find_batch_locked(batch_id, external)
+            if batch is None:
+                return None, None, None, None
+            status = batch.get("status")
+            if status != BATCH_STATUS_COMPLETE:
+                return status, None, None, None
+            cached = (batch.get(REPORT_CACHE_KEY) or {}).get(fmt)
+            if cached is not None:
+                return status, cached, None, None
+            snapshot = _public_batch_dict(batch)
+            llm_info = _public_llm_info_locked()
+            return status, None, snapshot, llm_info
+
+    def _build_and_cache_report(self, batch_id, fmt, external, snapshot, llm_info):
+        expected_response = snapshot.get("response")
+        if fmt == REPORT_FORMAT_TEX:
+            tex_src = build_analysis_tex(snapshot, external=external, llm_info=llm_info)
+            _store_report_cache(batch_id, external, expected_response, {REPORT_FORMAT_TEX: tex_src})
+            return tex_src
+        with report_build_semaphore:
+            cached_pdf = _get_cached_report(batch_id, external, expected_response, REPORT_FORMAT_PDF)
+            if cached_pdf is not None:
+                return cached_pdf
+            tex_src, pdf_bytes = build_analysis_report(
+                snapshot,
+                external=external,
+                llm_info=llm_info,
+                timeout_seconds=REPORT_BUILD_TIMEOUT_SECONDS,
+            )
+        _store_report_cache(
+            batch_id,
+            external,
+            expected_response,
+            {REPORT_FORMAT_TEX: tex_src, REPORT_FORMAT_PDF: pdf_bytes},
+        )
+        return pdf_bytes
+
+    def _send_report_bytes(self, body, fmt, batch_id, external, inline):
+        scope = "external" if external else "batch"
+        filename = f"maltrace_{scope}_{batch_id:04d}.{fmt}"
+        disposition = "inline" if inline and fmt == REPORT_FORMAT_PDF else "attachment"
+        self.send_response(200)
+        self.send_header("Content-Type", REPORT_CONTENT_TYPES[fmt])
+        self.send_header("Content-Disposition", f'{disposition}; filename="{filename}"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", len(body))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def handle_analysis_report(self, batch_id, fmt, external, inline):
+        status, cached, snapshot, llm_info = self._snapshot_report_inputs(batch_id, fmt, external)
+        if status is None:
+            self.send_json({"error": "Batch not found"}, 404)
+            return
+        if status != BATCH_STATUS_COMPLETE:
+            self.send_json({"error": "Analysis is not complete yet"}, 409)
+            return
+        if cached is not None:
+            body = cached if isinstance(cached, bytes) else cached.encode("utf-8")
+            self._send_report_bytes(body, fmt, batch_id, external, inline)
+            return
+        try:
+            payload = self._build_and_cache_report(batch_id, fmt, external, snapshot, llm_info)
+        except ReportBuildError as err:
+            details = (err.log_excerpt or "")[:REPORT_ERROR_DETAILS_MAX_CHARS]
+            self.send_json({"error": err.message, "details": details}, 503)
+            return
+        except Exception as err:
+            self.send_json({"error": str(err)}, 500)
+            return
+        body = payload if isinstance(payload, bytes) else payload.encode("utf-8")
+        self._send_report_bytes(body, fmt, batch_id, external, inline)
+
     def handle_export_zip(self):
         with state.lock:
-            batches_snapshot = [dict(b) for b in state.batches]
+            batches_snapshot = [_public_batch_dict(b) for b in state.batches]
 
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -2011,6 +2195,7 @@ def apply_demo_attack_variant(enabled):
                 variants = DEMO_VARIANTS[scope].get(b["id"])
                 if variants:
                     b.update(variants[key])
+                    b.pop(REPORT_CACHE_KEY, None)
 
 
 def seed_demo_batches():

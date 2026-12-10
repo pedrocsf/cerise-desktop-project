@@ -400,7 +400,12 @@
     .batch-detail-header {
       padding: 0 0 20px;
       border-bottom: 1px solid rgba(250, 250, 250, 0.08);
-      margin-bottom: 24px
+      margin-bottom: 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      flex-wrap: wrap
     }
 
     .batch-detail-header h3 {
@@ -408,6 +413,60 @@
       font-size: 24px;
       font-weight: 700;
       margin-bottom: 6px
+    }
+
+    .report-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      flex-wrap: wrap
+    }
+
+    .report-btn {
+      background: rgba(24, 11, 12, 0.45);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 14px;
+      border-radius: var(--pill);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      font-family: var(--font-sans);
+      transition: border-color .2s, background .2s, color .2s
+    }
+
+    .report-btn:hover:not(:disabled) {
+      border-color: var(--accent);
+      background: rgba(225, 29, 72, 0.12)
+    }
+
+    .report-btn-primary {
+      border-color: rgba(225, 29, 72, 0.55);
+      background: rgba(225, 29, 72, 0.14);
+      color: var(--text)
+    }
+
+    .report-btn-primary:hover:not(:disabled) {
+      border-color: var(--accent);
+      background: rgba(225, 29, 72, 0.26)
+    }
+
+    .report-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed
+    }
+
+    .report-error {
+      color: var(--red);
+      font-size: 11px;
+      margin-top: 6px;
+      text-align: right;
+      max-width: 420px
+    }
+
+    .report-error:empty {
+      display: none
     }
 
     .response-box {
@@ -1392,6 +1451,80 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
       return `<div style="font-size:12px;font-weight:600;margin-bottom:8px;margin-top:16px;color:var(--muted)">MITRE ATT&CK <span style="font-weight:400">(Enterprise v${escapeHtml(a.version)}, IDs validated for existence and platform, not for relevance to the log)</span></div><div class="response-box">${body}</div>`;
     }
 
+    function reportBaseUrl(kind, id) {
+      return kind === 'external' ? `/api/external/${id}` : `/api/batch/${id}`;
+    }
+
+    function renderReportActions(batch, kind) {
+      if (!batch || batch.status !== 'complete') return '';
+      return `<div class="report-actions"><button class="report-btn report-btn-primary" id="report-pdf-btn-${kind}-${batch.id}" onclick="downloadAnalysisReport('${kind}', ${batch.id}, 'pdf')">PDF Report</button><button class="report-btn" id="report-preview-btn-${kind}-${batch.id}" onclick="previewAnalysisReport('${kind}', ${batch.id})">Preview</button><button class="report-btn" id="report-tex-btn-${kind}-${batch.id}" onclick="downloadAnalysisReport('${kind}', ${batch.id}, 'tex')">LaTeX (.tex)</button></div><div class="report-error" id="report-err-${kind}-${batch.id}"></div>`;
+    }
+
+    function updateReportActions(kind, batch) {
+      const prefix = kind === 'external' ? 'ext' : 'batch';
+      const el = document.getElementById(`${prefix}-report-actions-${batch.id}`);
+      if (el) el.innerHTML = renderReportActions(batch, kind);
+    }
+
+    function extractReportFilename(disposition, kind, id, fmt) {
+      if (disposition) {
+        const utf8Match = disposition.match(/filename\*\s*=\s*UTF-8''([^;\r\n]+)/i);
+        if (utf8Match && utf8Match[1]) {
+          try { return decodeURIComponent(utf8Match[1].trim()); } catch (_) {}
+        }
+        const asciiMatch = disposition.match(/filename\s*=\s*"?([^";\r\n]+)"?/i);
+        if (asciiMatch && asciiMatch[1]) return asciiMatch[1].trim();
+      }
+      return `maltrace_${kind}_${String(id).padStart(4, '0')}.${fmt}`;
+    }
+
+    async function downloadAnalysisReport(kind, id, fmt) {
+      const btn = document.getElementById(`report-${fmt}-btn-${kind}-${id}`);
+      const errEl = document.getElementById(`report-err-${kind}-${id}`);
+      const originalLabel = btn ? btn.textContent : '';
+      if (errEl) errEl.textContent = '';
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = fmt === 'pdf' ? 'Building PDF...' : 'Exporting .tex...';
+      }
+      try {
+        const r = await fetch(`${reportBaseUrl(kind, id)}/report.${fmt}`);
+        if (!r.ok) {
+          let msg = r.statusText || `Request failed (${r.status})`;
+          try {
+            const data = await r.json();
+            if (data && data.error) {
+              msg = data.details ? `${data.error} (${String(data.details).slice(0, 180)})` : data.error;
+            }
+          } catch (_) {}
+          if (errEl) errEl.textContent = msg;
+          return;
+        }
+        const blob = await r.blob();
+        const filename = extractReportFilename(r.headers.get('Content-Disposition'), kind, id, fmt);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (err) {
+        if (errEl) errEl.textContent = (err && err.message) ? err.message : 'Failed to download report';
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = originalLabel;
+        }
+      }
+    }
+
+    function previewAnalysisReport(kind, id) {
+      const url = `${reportBaseUrl(kind, id)}/report.pdf?inline=1`;
+      window.open(url, '_blank', 'noopener');
+    }
+
     function renderSearchButton(b) {
       if (currentSearchMode !== 'manual') return '';
       if (b.status !== 'complete' && b.status !== 'error') return '';
@@ -1412,7 +1545,7 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
         const idx = batches.findIndex(x => x.id === b.id);
         if (idx >= 0) batches[idx].search = b.search;
         let ev = b.events.slice(-50).map(e => `<div class="event-line" style="font-size:11px">${escapeHtml(e)}</div>`).join('');
-        detailContainer.innerHTML = `<div class="batch-detail-header"><h3>Batch #${b.id}</h3><div style="font-size:12px;color:var(--muted)">${b.event_count} events · Status: ${b.status} · Duration: ${b.duration || 0}s · Tokens: ${b.tokens || 0}</div></div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">EVENTS (last 50)</div><div class="events-box">${ev}</div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">ANALYSIS RESPONSE</div><div class="response-box" id="batch-response-${b.id}">${b.response ? escapeHtml(b.response) : '<span style="color:var(--muted)">Waiting for analysis...</span>'}</div><div id="batch-attack-wrap-${b.id}">${renderAttackBlock(b)}</div><div id="batch-search-wrap-${b.id}">${renderSearchBlock(b)}${renderSearchButton(b)}</div>`;
+        detailContainer.innerHTML = `<div class="batch-detail-header"><div><h3>Batch #${b.id}</h3><div style="font-size:12px;color:var(--muted)">${b.event_count} events · Status: ${b.status} · Duration: ${b.duration || 0}s · Tokens: ${b.tokens || 0}</div></div><div id="batch-report-actions-${b.id}">${renderReportActions(b, 'batch')}</div></div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">EVENTS (last 50)</div><div class="events-box">${ev}</div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">ANALYSIS RESPONSE</div><div class="response-box" id="batch-response-${b.id}">${b.response ? escapeHtml(b.response) : '<span style="color:var(--muted)">Waiting for analysis...</span>'}</div><div id="batch-attack-wrap-${b.id}">${renderAttackBlock(b)}</div><div id="batch-search-wrap-${b.id}">${renderSearchBlock(b)}${renderSearchButton(b)}</div>`;
       });
     }
 
@@ -1442,9 +1575,12 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
       const d = JSON.parse(e.data); const idx = batches.findIndex(b => b.id === d.id);
       if (idx >= 0) batches[idx].status = d.status;
       renderBatchList();
-      if (activeBatchId === d.id && idx >= 0) {
-        const wrap = document.getElementById(`batch-search-wrap-${d.id}`);
-        if (wrap) wrap.innerHTML = renderSearchBlock(batches[idx]) + renderSearchButton(batches[idx]);
+      if (activeBatchId === d.id) {
+        updateReportActions('batch', { id: d.id, status: 'queued' });
+        if (idx >= 0) {
+          const wrap = document.getElementById(`batch-search-wrap-${d.id}`);
+          if (wrap) wrap.innerHTML = renderSearchBlock(batches[idx]) + renderSearchButton(batches[idx]);
+        }
       }
     });
     evtSource.addEventListener('search_context', e => {
@@ -1462,18 +1598,21 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
     evtSource.addEventListener('analysis_done', e => {
       const d = JSON.parse(e.data); const idx = batches.findIndex(b => b.id === d.batch_id);
       if (idx >= 0) { batches[idx].status = d.status; batches[idx].duration = d.duration; batches[idx].tokens = d.tokens; batches[idx].response = d.response; batches[idx].attack = d.attack } renderBatchList();
-      if (activeBatchId === d.batch_id && idx >= 0) {
-        const el = document.getElementById(`batch-response-${d.batch_id}`);
-        if (el) el.textContent = d.response;
-        const attackWrap = document.getElementById(`batch-attack-wrap-${d.batch_id}`);
-        if (attackWrap) attackWrap.innerHTML = renderAttackBlock(batches[idx]);
-        const wrap = document.getElementById(`batch-search-wrap-${d.batch_id}`);
-        if (wrap) wrap.innerHTML = renderSearchBlock(batches[idx]) + renderSearchButton(batches[idx]);
+      if (activeBatchId === d.batch_id) {
+        updateReportActions('batch', { id: d.batch_id, status: d.status });
+        if (idx >= 0) {
+          const el = document.getElementById(`batch-response-${d.batch_id}`);
+          if (el) el.textContent = d.response;
+          const attackWrap = document.getElementById(`batch-attack-wrap-${d.batch_id}`);
+          if (attackWrap) attackWrap.innerHTML = renderAttackBlock(batches[idx]);
+          const wrap = document.getElementById(`batch-search-wrap-${d.batch_id}`);
+          if (wrap) wrap.innerHTML = renderSearchBlock(batches[idx]) + renderSearchButton(batches[idx]);
+        }
       }
     });
     evtSource.addEventListener('analysis_start', e => {
       const d = JSON.parse(e.data);
-      if (activeBatchId === d.batch_id) { const el = document.getElementById(`batch-response-${d.batch_id}`); if (el) el.innerHTML = '<span style="color:var(--muted)">Analyzing...</span>'; const aw = document.getElementById(`batch-attack-wrap-${d.batch_id}`); if (aw) aw.innerHTML = '' }
+      if (activeBatchId === d.batch_id) { updateReportActions('batch', { id: d.batch_id, status: 'analyzing' }); const el = document.getElementById(`batch-response-${d.batch_id}`); if (el) el.innerHTML = '<span style="color:var(--muted)">Analyzing...</span>'; const aw = document.getElementById(`batch-attack-wrap-${d.batch_id}`); if (aw) aw.innerHTML = '' }
     });
     evtSource.addEventListener('chat_token', e => { const d = JSON.parse(e.data); if (currentChatBotMsg) currentChatBotMsg.textContent += d.token; chatMessages.scrollTop = chatMessages.scrollHeight });
     evtSource.addEventListener('chat_done', () => { chatSend.disabled = false; currentChatBotMsg = null });
@@ -1512,7 +1651,7 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
         if (idx >= 0) { extBatches[idx].search = b.search; extBatches[idx].attack = b.attack }
         const ev = b.events.slice(-50).map(e => `<div class="event-line" style="font-size:11px">${escapeHtml(e)}</div>`).join('');
         const trunc = b.event_count > b.analyzed_events ? ` · only the last ${b.analyzed_events} lines were analyzed` : '';
-        document.getElementById('ext-detail').innerHTML = `<div class="batch-detail-header"><h3>${escapeHtml(b.label)}</h3><div style="font-size:12px;color:var(--muted)">${b.event_count} lines${trunc} · Status: ${b.status} · Duration: ${b.duration || 0}s · Tokens: ${b.tokens || 0}</div></div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">LOGS (last 50)</div><div class="events-box">${ev}</div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">ANALYSIS RESPONSE</div><div class="response-box" id="ext-response-${b.id}">${b.response ? escapeHtml(b.response) : '<span style="color:var(--muted)">Waiting for analysis...</span>'}</div><div id="ext-attack-wrap-${b.id}">${renderAttackBlock(b)}</div><div id="ext-search-wrap-${b.id}">${renderSearchBlock(b)}${renderExtSearchButton(b)}</div>`;
+        document.getElementById('ext-detail').innerHTML = `<div class="batch-detail-header"><div><h3>${escapeHtml(b.label)}</h3><div style="font-size:12px;color:var(--muted)">${b.event_count} lines${trunc} · Status: ${b.status} · Duration: ${b.duration || 0}s · Tokens: ${b.tokens || 0}</div></div><div id="ext-report-actions-${b.id}">${renderReportActions(b, 'external')}</div></div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">LOGS (last 50)</div><div class="events-box">${ev}</div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">ANALYSIS RESPONSE</div><div class="response-box" id="ext-response-${b.id}">${b.response ? escapeHtml(b.response) : '<span style="color:var(--muted)">Waiting for analysis...</span>'}</div><div id="ext-attack-wrap-${b.id}">${renderAttackBlock(b)}</div><div id="ext-search-wrap-${b.id}">${renderSearchBlock(b)}${renderExtSearchButton(b)}</div>`;
       });
     }
 
@@ -1555,9 +1694,12 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
     evtSource.addEventListener('ext_batch_requeued', e => {
       const d = JSON.parse(e.data); const idx = extPatch(d.id, { status: d.status });
       renderExtList();
-      if (activeExtId === d.id && idx >= 0) {
-        const wrap = document.getElementById(`ext-search-wrap-${d.id}`);
-        if (wrap) wrap.innerHTML = renderSearchBlock(extBatches[idx]) + renderExtSearchButton(extBatches[idx]);
+      if (activeExtId === d.id) {
+        updateReportActions('external', { id: d.id, status: 'queued' });
+        if (idx >= 0) {
+          const wrap = document.getElementById(`ext-search-wrap-${d.id}`);
+          if (wrap) wrap.innerHTML = renderSearchBlock(extBatches[idx]) + renderExtSearchButton(extBatches[idx]);
+        }
       }
     });
     evtSource.addEventListener('ext_search_context', e => {
@@ -1569,7 +1711,7 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
     });
     evtSource.addEventListener('ext_analysis_start', e => {
       const d = JSON.parse(e.data); extPatch(d.batch_id, { status: 'analyzing' }); renderExtList();
-      if (activeExtId === d.batch_id) { const el = document.getElementById(`ext-response-${d.batch_id}`); if (el) el.innerHTML = '<span style="color:var(--muted)">Analyzing...</span>'; const aw = document.getElementById(`ext-attack-wrap-${d.batch_id}`); if (aw) aw.innerHTML = '' }
+      if (activeExtId === d.batch_id) { updateReportActions('external', { id: d.batch_id, status: 'analyzing' }); const el = document.getElementById(`ext-response-${d.batch_id}`); if (el) el.innerHTML = '<span style="color:var(--muted)">Analyzing...</span>'; const aw = document.getElementById(`ext-attack-wrap-${d.batch_id}`); if (aw) aw.innerHTML = '' }
     });
     evtSource.addEventListener('ext_analysis_token', e => {
       const d = JSON.parse(e.data);
@@ -1579,13 +1721,16 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
       const d = JSON.parse(e.data);
       const idx = extPatch(d.batch_id, { status: d.status, duration: d.duration, tokens: d.tokens, response: d.response, attack: d.attack });
       renderExtList();
-      if (activeExtId === d.batch_id && idx >= 0) {
-        const el = document.getElementById(`ext-response-${d.batch_id}`);
-        if (el) el.textContent = d.response;
-        const attackWrap = document.getElementById(`ext-attack-wrap-${d.batch_id}`);
-        if (attackWrap) attackWrap.innerHTML = renderAttackBlock(extBatches[idx]);
-        const wrap = document.getElementById(`ext-search-wrap-${d.batch_id}`);
-        if (wrap) wrap.innerHTML = renderSearchBlock(extBatches[idx]) + renderExtSearchButton(extBatches[idx]);
+      if (activeExtId === d.batch_id) {
+        updateReportActions('external', { id: d.batch_id, status: d.status });
+        if (idx >= 0) {
+          const el = document.getElementById(`ext-response-${d.batch_id}`);
+          if (el) el.textContent = d.response;
+          const attackWrap = document.getElementById(`ext-attack-wrap-${d.batch_id}`);
+          if (attackWrap) attackWrap.innerHTML = renderAttackBlock(extBatches[idx]);
+          const wrap = document.getElementById(`ext-search-wrap-${d.batch_id}`);
+          if (wrap) wrap.innerHTML = renderSearchBlock(extBatches[idx]) + renderExtSearchButton(extBatches[idx]);
+        }
       }
     });
 

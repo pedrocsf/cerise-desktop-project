@@ -3,60 +3,274 @@
 BEGIN
 {
     printf("Monitoring suspicious network activity... Press Ctrl-C to end.\n");
-    
-    // Common suspicious ports
-    @suspicious_ports[4444] = 1;  // Metasploit default
-    @suspicious_ports[31337] = 1; // Elite/leet
-    @suspicious_ports[12345] = 1; // NetBus
-    @suspicious_ports[54321] = 1; // Back Orifice
+
+    @suspicious_ports[4444] = 1;
+    @suspicious_ports[31337] = 1;
+    @suspicious_ports[12345] = 1;
+    @suspicious_ports[54321] = 1;
 }
 
-tracepoint:syscalls:sys_enter_connect
+kprobe:security_socket_connect
 {
-    // Get the sockaddr family from the first 2 bytes of uservaddr
-    $addr = (uint64)args->uservaddr;
-    $sa_family = *(uint16 *)$addr;
-    
-    if ($sa_family == 2) // AF_INET
+    if ((int32)arg2 >= 16 && ((struct sockaddr *)arg1)->sa_family == 2)
     {
-        // struct sockaddr_in layout:
-        // sin_family (2 bytes) + sin_port (2 bytes) + sin_addr (4 bytes)
-        $port_network = *(uint16 *)($addr + 2);
-        // Convert from network byte order to host byte order
-        $port = ($port_network >> 8) | (($port_network << 8) & 0xff00);
-        
-        $addr_int = *(uint32 *)($addr + 4);
-        
+        $sin = (struct sockaddr_in *)arg1;
+        $port_net = (uint16)$sin->sin_port;
+        $port = ($port_net >> 8) | (($port_net << 8) & 0xff00);
+        $addr4 = $sin->sin_addr.s_addr;
+        $a = $addr4 & 0xff;
+        $b = ($addr4 >> 8) & 0xff;
+
         $suspicious = 0;
-        
-        // Check for suspicious ports
-        if (@suspicious_ports[$port]) {
+        if (@suspicious_ports[$port])
+        {
             $suspicious = 1;
         }
-        
-        // Check for shell processes making connections
-        if (comm == "sh" || comm == "bash" || comm == "dash" || 
-            comm == "zsh" || comm == "nc" || comm == "ncat") {
+        if (comm == "sh" || comm == "bash" || comm == "dash" ||
+            comm == "zsh" || comm == "nc" || comm == "ncat")
+        {
             $suspicious = 1;
         }
-        
-        // Convert IP to first octet for localhost check
-        $a = ($addr_int & 0xff);
-        
-        // Check for localhost
-        if ($a == 127) {
-            if ($port > 10000) {
-                $suspicious = 1;
-            }
+        if ($a == 127 && $port > 10000)
+        {
+            $suspicious = 1;
         }
-        
-        if ($suspicious) {
-            printf("COMM: %-10s PID: %-6d UID: %-6d IP: %-15d:%d FLAGS: SUSPICIOUS\n",
+
+        if ($suspicious)
+        {
+            $ppid = curtask->real_parent->pid;
+            printf("{\"e\":\"net_conn\",\"c\":\"%s\",\"p\":%d,\"pp\":%d,\"u\":%d,\"fam\":2,\"ip\":\"%s\",\"port\":%d,\"f\":\"SUSPICIOUS\"}\n",
                    comm,
                    pid,
+                   $ppid,
                    uid,
-                   $a,
+                   ntop(2, $addr4),
                    $port);
+        }
+        else if (((struct socket *)arg0)->type == 1)
+        {
+            $is_global = 1;
+            if ($a == 0 || $a == 10 || $a == 127 || $a >= 224 ||
+                ($a == 100 && ($b & 0xc0) == 64) ||
+                ($a == 169 && $b == 254) ||
+                ($a == 172 && $b >= 16 && $b <= 31) ||
+                ($a == 192 && $b == 168))
+            {
+                $is_global = 0;
+            }
+            if ($is_global)
+            {
+                if (!@seen_v4[pid, $addr4, $port])
+                {
+                    @seen_v4[pid, $addr4, $port] = 1;
+                    $ppid = curtask->real_parent->pid;
+                    printf("{\"e\":\"net_conn\",\"c\":\"%s\",\"p\":%d,\"pp\":%d,\"u\":%d,\"fam\":2,\"ip\":\"%s\",\"port\":%d,\"f\":\"EXTERNAL_DEST\"}\n",
+                           comm,
+                           pid,
+                           $ppid,
+                           uid,
+                           ntop(2, $addr4),
+                           $port);
+                }
+            }
+        }
+    }
+}
+
+kprobe:security_socket_connect
+{
+    if ((int32)arg2 >= 28 && ((struct sockaddr *)arg1)->sa_family == 10)
+    {
+        $sin6 = (struct sockaddr_in6 *)arg1;
+        $port_net = (uint16)$sin6->sin6_port;
+        $port = ($port_net >> 8) | (($port_net << 8) & 0xff00);
+        $hi = *(uint64 *)(arg1 + 8);
+        $lo = *(uint64 *)(arg1 + 16);
+
+        $suspicious = 0;
+        if (@suspicious_ports[$port])
+        {
+            $suspicious = 1;
+        }
+        if (comm == "sh" || comm == "bash" || comm == "dash" ||
+            comm == "zsh" || comm == "nc" || comm == "ncat")
+        {
+            $suspicious = 1;
+        }
+        if ($hi == 0 && $lo == 0x0100000000000000 && $port > 10000)
+        {
+            $suspicious = 1;
+        }
+
+        if ($suspicious)
+        {
+            $ppid = curtask->real_parent->pid;
+            printf("{\"e\":\"net_conn\",\"c\":\"%s\",\"p\":%d,\"pp\":%d,\"u\":%d,\"fam\":10,\"ip\":\"%s\",\"port\":%d,\"f\":\"SUSPICIOUS\"}\n",
+                   comm,
+                   pid,
+                   $ppid,
+                   uid,
+                   ntop(10, $sin6->sin6_addr.in6_u.u6_addr8),
+                   $port);
+        }
+        else if (((struct socket *)arg0)->type == 1)
+        {
+            $is_global = 0;
+            $b0 = $hi & 0xff;
+            if (($b0 & 0xe0) == 0x20)
+            {
+                $is_global = 1;
+            }
+            else if ($hi == 0 && ($lo & 0xffffffff) == 0xffff0000)
+            {
+                $a = ($lo >> 32) & 0xff;
+                $b = ($lo >> 40) & 0xff;
+                if ($a != 0 && $a != 10 && $a != 127 && $a < 224 &&
+                    !($a == 100 && ($b & 0xc0) == 64) &&
+                    !($a == 169 && $b == 254) &&
+                    !($a == 172 && $b >= 16 && $b <= 31) &&
+                    !($a == 192 && $b == 168))
+                {
+                    $is_global = 1;
+                }
+            }
+            if ($is_global)
+            {
+                if (!@seen_v6[pid, $hi, $lo, $port])
+                {
+                    @seen_v6[pid, $hi, $lo, $port] = 1;
+                    $ppid = curtask->real_parent->pid;
+                    printf("{\"e\":\"net_conn\",\"c\":\"%s\",\"p\":%d,\"pp\":%d,\"u\":%d,\"fam\":10,\"ip\":\"%s\",\"port\":%d,\"f\":\"EXTERNAL_DEST\"}\n",
+                           comm,
+                           pid,
+                           $ppid,
+                           uid,
+                           ntop(10, $sin6->sin6_addr.in6_u.u6_addr8),
+                           $port);
+                }
+            }
+        }
+    }
+}
+
+kprobe:security_socket_listen
+{
+    $sock = (struct socket *)arg0;
+    if ($sock->type == 1)
+    {
+        $sk = $sock->sk;
+        if ((uint64)$sk != 0)
+        {
+            $fam = $sk->__sk_common.skc_family;
+            if ($fam == 2 || $fam == 10)
+            {
+                if (!@seen_listen[pid])
+                {
+                    @seen_listen[pid] = 1;
+                    $port = (uint16)$sk->__sk_common.skc_num;
+                    $ppid = curtask->real_parent->pid;
+                    printf("{\"e\":\"net_listen\",\"c\":\"%s\",\"p\":%d,\"pp\":%d,\"u\":%d,\"fam\":%d,\"port\":%d}\n",
+                           comm,
+                           pid,
+                           $ppid,
+                           uid,
+                           $fam,
+                           $port);
+                }
+            }
+        }
+    }
+}
+
+kprobe:udp_sendmsg
+{
+    if (strncmp(curtask->group_leader->comm, "systemd-resolve", 15) != 0)
+    {
+        $sk = (struct sock *)arg0;
+        $msg = (struct msghdr *)arg1;
+        $dport = (uint16)0;
+        if ((uint64)$msg->msg_name != 0 && $msg->msg_namelen >= 16)
+        {
+            $dport = (uint16)((struct sockaddr_in *)$msg->msg_name)->sin_port;
+        }
+        else
+        {
+            $dport = (uint16)$sk->__sk_common.skc_dport;
+        }
+        if ($dport == 0x3500)
+        {
+            @dns_v4_sk[tid] = (uint64)$sk;
+        }
+    }
+}
+
+kretprobe:udp_sendmsg
+{
+    $sk_addr = @dns_v4_sk[tid];
+    if ($sk_addr != 0)
+    {
+        delete(@dns_v4_sk[tid]);
+        $sk = (struct sock *)$sk_addr;
+        $sport = (uint16)$sk->__sk_common.skc_num;
+        if ($sport != 0)
+        {
+            printf("{\"e\":\"dns_proc\",\"c\":\"%s\",\"p\":%d,\"u\":%d,\"sp\":%d}\n",
+                   curtask->group_leader->comm,
+                   pid,
+                   uid,
+                   $sport);
+        }
+    }
+}
+
+kprobe:udpv6_sendmsg
+{
+    if (strncmp(curtask->group_leader->comm, "systemd-resolve", 15) != 0)
+    {
+        $sk = (struct sock *)arg0;
+        $msg = (struct msghdr *)arg1;
+        $dport = (uint16)0;
+        if ((uint64)$msg->msg_name != 0 && $msg->msg_namelen >= 28)
+        {
+            $dport = (uint16)((struct sockaddr_in6 *)$msg->msg_name)->sin6_port;
+        }
+        else
+        {
+            $dport = (uint16)$sk->__sk_common.skc_dport;
+        }
+        if ($dport == 0x3500)
+        {
+            @dns_v6_sk[tid] = (uint64)$sk;
+        }
+    }
+}
+
+kretprobe:udpv6_sendmsg
+{
+    $sk_addr = @dns_v6_sk[tid];
+    if ($sk_addr != 0)
+    {
+        delete(@dns_v6_sk[tid]);
+        $sk = (struct sock *)$sk_addr;
+        $sport = (uint16)$sk->__sk_common.skc_num;
+        if ($sport != 0)
+        {
+            printf("{\"e\":\"dns_proc\",\"c\":\"%s\",\"p\":%d,\"u\":%d,\"sp\":%d}\n",
+                   curtask->group_leader->comm,
+                   pid,
+                   uid,
+                   $sport);
+        }
+    }
+}
+
+tracepoint:sched:sched_process_exit
+{
+    if (pid == tid)
+    {
+        if (@seen_listen[pid])
+        {
+            delete(@seen_listen[pid]);
         }
     }
 }
@@ -64,5 +278,10 @@ tracepoint:syscalls:sys_enter_connect
 END
 {
     clear(@suspicious_ports);
+    clear(@seen_v4);
+    clear(@seen_v6);
+    clear(@seen_listen);
+    clear(@dns_v4_sk);
+    clear(@dns_v6_sk);
     printf("\nMonitoring ended.\n");
 }

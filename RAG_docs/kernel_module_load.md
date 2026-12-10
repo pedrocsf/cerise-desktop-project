@@ -15,7 +15,7 @@ Disable or tamper with logging, monitoring, and security agents.
 
 Establish long-term persistence that survives reboots and system updates.
 
-The objective of this script is to detect both explicit and stealthy kernel module loading activity, highlighting deviations from expected system behavior that may indicate a compromise of the operating system’s core integrity.
+The objective of this script is to detect both explicit and stealthy kernel module loading activity, highlighting deviations from expected system behavior that may indicate a compromise of the operating system’s core integrity. The sensor hooks both `init_module` and `finit_module` across 64-bit and 32-bit syscall wrappers (`__x64_sys_*` and `__ia32_sys_*`) rather than late LSM hooks, ensuring coverage of 64-bit and 32-bit callers and preserving visibility into refused module load attempts even when kernel module lockdown (`kernel.modules_disabled=1`) is enforced.
 
 Anomaly Patterns
 
@@ -25,7 +25,7 @@ Insertion of kernel modules that are unsigned or improperly signed on systems th
 
 Kernel module names that appear obfuscated, randomly generated, misleading, or intentionally similar to legitimate modules to evade notice.
 
-Direct use of low-level syscalls such as finit_module or init_module by processes that are not standard system utilities or part of the normal boot and module management workflow.
+Direct use of low-level syscalls such as `finit_module` or `init_module` by 64-bit or 32-bit processes that are not standard system utilities or part of the normal boot and module management workflow, including attempts rejected by the kernel under module lockdown (`kernel.modules_disabled=1`).
 
 Unexpected changes in kernel taint flags (observable via /proc/sys/kernel/tainted), which can indicate the loading of proprietary, out-of-tree, or potentially unsafe modules.
 

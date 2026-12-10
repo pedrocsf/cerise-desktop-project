@@ -7,7 +7,7 @@ Attackers often drop scripts or compiled binaries into these locations because d
 
 Beyond execution from suspicious locations, this detection also covers execution that is *triggered through content* rather than through a dropped binary: a web shell uploaded into an application's content directory and then invoked by an HTTP request, or a crafted document/image whose embedded script is executed by the very tool that parses it. In these cases the payload never needs an unusual filesystem path — what betrays it is the process tree, where a service or converter becomes the parent of a shell interpreter.
 
-The objective of this script is to detect execution patterns that deviate from normal software behavior and indicate the presence of attacker-delivered payloads, whether delivered as a file on disk or as content processed by a trusted program.
+The objective of this script is to detect execution patterns that deviate from normal software behavior and indicate the presence of attacker-delivered payloads, whether delivered as a file on disk or as content processed by a trusted program. For file permission changes (`chmod`), the sensor aggregates repeated operations per process in the kernel: the first `chmod` from a process is emitted immediately with its target path (`CHMOD_CALLED`), while subsequent calls from the same process are aggregated into periodic (1-second) and process-exit summaries (`chmod_agg`) carrying the exact count plus the first and last target paths, preventing event loss during high-volume ransomware bursts.
 
 Anomaly Patterns
 
@@ -24,6 +24,8 @@ Rapid file lifecycle behavior, where a file is created, executed, and deleted in
 Execution of binaries with random, meaningless, or automatically generated names that do not match known software patterns.
 
 A file created in a private temporary location (e.g., `/tmp/phpXXXXXX`, matching a web framework's default upload staging pattern) being renamed/moved into a directory served directly by the web application (e.g., an uploads or media folder), followed shortly after by a `chmod` on that same path — a strong indicator that an uploaded file just crossed from a non-executable staging area into a web-reachable, potentially executable location.
+
+A single process issuing a high volume of `chmod` operations across many files (reported as an initial `CHMOD_CALLED` event followed by kernel-aggregated `chmod_agg` summaries emitted periodically and on process exit with the total count, first target, and last target), which is characteristic of ransomware or bulk permission tampering while avoiding ring-buffer event loss.
 
 A web server process directly spawning a shell (`sh -c '<command>'`) that runs reconnaissance commands (`id`, `uname`, `whoami`) or fetches additional tooling (`wget`, `curl`), with the shell's parent process being the web server itself rather than a legitimate admin session — the signature of a web shell dropped via file upload being invoked through an HTTP request.
 

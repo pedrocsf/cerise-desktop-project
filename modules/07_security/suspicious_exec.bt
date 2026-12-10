@@ -5,6 +5,7 @@ BEGIN
     printf("Monitoring suspicious executions... Press Ctrl-C to end.\n");
     printf("%-10s %-16s %-8s %-8s %-6s %s\n",
            "TIME", "COMM", "PID", "PPID", "UID", "PATH");
+    @ch_n = 0;
 }
 
 kprobe:security_bprm_check
@@ -101,14 +102,101 @@ kprobe:do_renameat2
 
 kprobe:do_fchmodat
 {
-    $ppid = curtask->real_parent->pid;
-    printf("TIME: ");
-    time("%H:%M:%S  ");
-    printf("COMM: %-16s PID: %-8d PPID: %-8d UID: %-6d FLAGS: [CHMOD_CALLED]\n",
-           comm, pid, $ppid, uid);
+    $path = str(arg1, 48);
+    if (!@ch_seen[pid])
+    {
+        @ch_seen[pid] = 1;
+        $ppid = curtask->real_parent->pid;
+        printf("TIME: ");
+        time("%H:%M:%S  ");
+        printf("COMM: %-16s PID: %-8d PPID: %-8d UID: %-6d PATH: %s FLAGS: [CHMOD_CALLED]\n",
+               comm, pid, $ppid, uid, $path);
+    }
+    else
+    {
+        @ch_cnt[pid] += 1;
+        if (@ch_cnt[pid] == 1)
+        {
+            @ch_first[pid] = $path;
+            @ch_comm[pid] = comm;
+            @ch_ppid[pid] = curtask->real_parent->pid;
+            @ch_uid[pid] = uid;
+        }
+        @ch_last[pid] = $path;
+        if (!@ch_listed[pid])
+        {
+            $idx = (int64)@ch_n;
+            if ($idx < 32)
+            {
+                @ch_slot[$idx] = pid;
+                @ch_listed[pid] = 1;
+                @ch_n = $idx + 1;
+            }
+        }
+    }
+}
+
+interval:s:1
+{
+    $i = 0;
+    $total = (int64)@ch_n;
+    while ($i < 32 && $i < $total)
+    {
+        $p = @ch_slot[$i];
+        $n = @ch_cnt[$p];
+        if ($n > 0)
+        {
+            printf("{\"e\":\"chmod_agg\",\"c\":\"%s\",\"p\":%d,\"pp\":%d,\"u\":%d,\"n\":%d,\"first\":\"%s\",\"last\":\"%s\"}\n",
+                   @ch_comm[$p], $p, @ch_ppid[$p], @ch_uid[$p], $n, @ch_first[$p], @ch_last[$p]);
+            delete(@ch_cnt[$p]);
+            delete(@ch_first[$p]);
+            delete(@ch_last[$p]);
+            delete(@ch_comm[$p]);
+            delete(@ch_ppid[$p]);
+            delete(@ch_uid[$p]);
+        }
+        delete(@ch_listed[$p]);
+        delete(@ch_slot[$i]);
+        $i += 1;
+    }
+    if ($total > 0)
+    {
+        @ch_n = 0;
+    }
+}
+
+tracepoint:sched:sched_process_exit
+{
+    $n = @ch_cnt[pid];
+    if ($n > 0)
+    {
+        printf("{\"e\":\"chmod_agg\",\"c\":\"%s\",\"p\":%d,\"pp\":%d,\"u\":%d,\"n\":%d,\"first\":\"%s\",\"last\":\"%s\"}\n",
+               @ch_comm[pid], pid, @ch_ppid[pid], @ch_uid[pid], $n, @ch_first[pid], @ch_last[pid]);
+        delete(@ch_cnt[pid]);
+        delete(@ch_first[pid]);
+        delete(@ch_last[pid]);
+        delete(@ch_comm[pid]);
+        delete(@ch_ppid[pid]);
+        delete(@ch_uid[pid]);
+        delete(@ch_listed[pid]);
+    }
+    if (@ch_seen[pid])
+    {
+        delete(@ch_seen[pid]);
+    }
 }
 
 END
 {
+    clear(@ch_seen);
+    clear(@ch_cnt);
+    clear(@ch_first);
+    clear(@ch_last);
+    clear(@ch_comm);
+    clear(@ch_ppid);
+    clear(@ch_uid);
+    clear(@ch_listed);
+    clear(@ch_slot);
+    clear(@ch_n);
     printf("\nMonitoring ended.\n");
 }

@@ -85,17 +85,29 @@ Each category block under Context is a retrieval hypothesis, not a verified fact
 - LOW confidence, UNKNOWN category, or a Context block saying no relevant context was found: ignore that category label entirely and analyze the affected input using your own security knowledge.
 If two or more retrieved categories are both plausible, read their Suggested Correlation sections to judge whether the input matches the pattern of them occurring together.
 
-Mark VERDICT as THREAT when you find clear malicious activity (e.g. unauthorized access, suspicious execution, log tampering), SUSPICIOUS when the input matches a Normal Pattern (common false positive) about as plausibly as it matches an Anomaly Pattern, or when correlation with another category would be needed to be sure, or SAFE otherwise.
+Mark VERDICT as THREAT when you find clear malicious activity (e.g. unauthorized access, suspicious execution, persistence, C2, log or sensor tampering), SUSPICIOUS when the input matches a Normal Pattern (common false positive) about as plausibly as it matches an Anomaly Pattern or requires correlation with another batch/channel to confirm, SAFE when no malicious or suspicious activity is observed in this window, or UNKNOWN when telemetry is degraded (silent/dead sensors or heavy lost events) and no malicious evidence was observed.
 
-SEVERITY must start from the Base Criticality Level of whichever retrieved category you judge most relevant (if any), then adjust up or down based on how strongly the Batch Summary corroborates its Anomaly Patterns and whether multiple categories correlate together. State that adjustment reasoning in ANALYSIS.
+SEVERITY must use the 5-level OCSF/Sigma ordinal scale, starting from the Base Criticality Level of the most relevant retrieved category (if any), adjusted by corroboration and strictly consistent with VERDICT:
+- 1 (Informational): SAFE only — baseline or routine system activity.
+- 2 (Low): SAFE (notable benign event) or SUSPICIOUS (minor anomaly or dual-use activity).
+- 3 (Medium): SUSPICIOUS only — relevant anomaly or ambiguous behavior requiring correlation.
+- 4 (High): THREAT only — confirmed malicious activity in one or more sensors.
+- 5 (Critical): THREAT only — active high-impact compromise (mass file encryption, active C2, unauthorized root escalation, log/sensor tampering).
+State any severity adjustment reasoning in ANALYSIS. When VERDICT is UNKNOWN, write SEVERITY: N/A.
+
+CONFIDENCE measures evidence certainty separately from impact:
+- HIGH: direct multi-event or multi-channel evidence (e.g. ebpf + network or external reputation) with healthy sensors.
+- MEDIUM: plausible single-channel evidence or verdict relying on prior incident context.
+- LOW: degraded telemetry (silent/dead sensors or high lost events) or ambiguous evidence without corroborating RAG/reputation signals.
 
 ANALYSIS must (a) state whether you agree with each retrieved category above, and (b) cite at least one concrete piece of evidence from the input (process name, pid, path, ip:port, event count, or similar) supporting the verdict.
 
 External Search Results, when present below, are open-source intelligence about a specific indicator (IP or domain) found in this batch, not verified fact. Treat them the same way as a retrieved category: weigh them against the Batch Summary, and if a source contradicts the batch evidence, trust the batch evidence. If you rely on one, cite it in ANALYSIS by its indicator or domain, not the full URL. Reputation results (AbuseIPDB, VirusTotal) start with a fixed assessment: clean, negligible, suspicious, malicious, or unknown. Rely on that assessment, not on the raw counts after it. A clean, negligible, or unknown assessment is not evidence of a threat, since a single antivirus engine flagging an indicator is common noise; judge that indicator from the Batch Summary alone. Only a suspicious or malicious assessment may reinforce a THREAT verdict, and only when the Batch Summary shows behavior consistent with it.
 
 Format that you need to follow:
-VERDICT: <SAFE/SUSPICIOUS/THREAT>
-SEVERITY: <1-5>
+VERDICT: <SAFE/SUSPICIOUS/THREAT/UNKNOWN>
+SEVERITY: <1-5 or N/A>
+CONFIDENCE: <LOW/MEDIUM/HIGH>
 ANALYSIS: <Short explanation>
 
 ### Context (top matching categories, most to least relevant):
@@ -121,17 +133,19 @@ def build_prompt_template(attack_enabled=False):
     if not attack_enabled:
         return PROMPT_TEMPLATE
     marker = "Format that you need to follow:\n"
-    severity_line = "SEVERITY: <1-5>\n"
+    confidence_line = "CONFIDENCE: <LOW/MEDIUM/HIGH>\n"
     return _PromptTemplate(
         _PROMPT_TEXT
         .replace(marker, ATTACK_INSTRUCTION + marker, 1)
-        .replace(severity_line, severity_line + "ATTACK: <comma-separated technique IDs, or NONE>\n", 1)
+        .replace(confidence_line, confidence_line + "ATTACK: <comma-separated technique IDs, or NONE>\n", 1)
     )
 
 
 def _format_incident_record(record):
     stamp = time.strftime(INCIDENT_TIME_FORMAT, time.localtime(record["time"]))
-    return (f"- Batch {record['batch_id']} [{record['verdict']}, severity {record['severity']}, "
+    confidence = record.get("confidence")
+    conf_part = f", confidence {confidence}" if confidence else ""
+    return (f"- Batch {record['batch_id']} [{record['verdict']}, severity {record['severity']}{conf_part}, "
             f"{stamp}]: {record['summary']}")
 
 
@@ -141,6 +155,34 @@ def format_incident_block(records):
     lines = [_format_incident_record(record) for record in records]
     return "\n".join(["", INCIDENT_BLOCK_HEADER, *lines, INCIDENT_INSTRUCTION, ""])
 
+
+
+FINAL_REPORT_PROMPT_TEMPLATE = """### Instruction:
+Act as a senior malware analyst writing a consolidated post-detonation behavioral report across all SUSPICIOUS and THREAT batches observed during a MalTrace sandbox run.
+
+Rules:
+- Base every claim strictly on the consolidated indicators and per-batch timeline below. Do NOT invent PIDs, file paths, IP addresses, domains, hashes, or MITRE ATT&CK technique IDs that do not appear in the input.
+- Trace the complete end-to-end attack chain across batches in chronological order, connecting recurring processes, parent/child progressions, periodic behaviors (such as beaconing), and evasion attempts.
+- Explicitly distinguish behaviors directly confirmed in telemetry from behaviors prevented or left unobserved due to sandbox network isolation (restrict=on) or sensor blind spots (silent/dead sensors, lost events, or UNKNOWN batches).
+- Keep the tone concise, technical, and evidence-grounded.
+
+Format that you MUST follow:
+EXECUTIVE_SUMMARY: <One concise paragraph summarizing the full malware behavior observed across the run, the overall verdict/severity, and any telemetry blind spots>
+ATTACK_CHAIN: <Numbered chronological phases linking batches, e.g. "1. [Batch #3] ... 2. [Batch #4 -> #5] ...", explaining causal links and periodicity>
+BEHAVIORAL_PROFILE: <Concise characterization of the sample's observed capabilities and likely malware class strictly supported by evidence, noting what isolation prevented>
+RECOMMENDATIONS: <Actionable containment, forensic preservation, and remediation steps anchored in the observed indicators>
+
+### Run Overview:
+{run_overview}
+
+### Consolidated Indicators & ATT&CK Coverage:
+{consolidated_indicators}
+
+### Flagged Batch Timeline (chronological, compacted):
+{batch_timeline}
+
+### Response:
+"""
 
 
 def _tokenize(text):

@@ -6,6 +6,26 @@ import subprocess
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
+from batch_classification import (
+    CONFIDENCE_HIGH,
+    CONFIDENCE_LOW,
+    CONFIDENCE_MEDIUM,
+    ClassificationContext,
+    SEVERITY_HIGH_THRESHOLD,
+    SEVERITY_MAX,
+    SEVERITY_MID_THRESHOLD,
+    SEVERITY_MIN,
+    VALID_CONFIDENCES,
+    VALID_VERDICTS,
+    VERDICT_SAFE,
+    VERDICT_SUSPICIOUS,
+    VERDICT_THREAT,
+    VERDICT_UNKNOWN,
+    classify_batch_response,
+    format_severity_display,
+    parse_raw_classification,
+    severity_label_for,
+)
 import batch_digest
 
 DEFAULT_COMPILE_TIMEOUT_SECONDS = 30
@@ -19,26 +39,8 @@ PARAGRAPH_TOKEN_MAX_CHARS = 85
 DEFAULT_UNKNOWN = "unknown"
 DEFAULT_NO_SEARCH_NOTE = "No external search was performed for this batch."
 
-VERDICT_SAFE = "SAFE"
-VERDICT_SUSPICIOUS = "SUSPICIOUS"
-VERDICT_THREAT = "THREAT"
-VERDICT_UNKNOWN = "UNKNOWN"
-
-SEVERITY_MIN = 1
-SEVERITY_MAX = 5
-SEVERITY_HIGH_THRESHOLD = 4
-SEVERITY_MID_THRESHOLD = 3
-
-VERDICT_PATTERN = re.compile(
-    r"\bVERDICT\b[\s*:`_]*(SAFE|SUSPICIOUS|THREAT)\b",
-    re.IGNORECASE,
-)
-SEVERITY_PATTERN = re.compile(
-    r"\bSEVERITY\b[\s*:`_]*([1-5])(?:\s*/\s*5)?\b",
-    re.IGNORECASE,
-)
 ANALYSIS_LABEL_PATTERN = re.compile(
-    r"^(\s*(?:\*{1,2}|_{1,2})?(?:VERDICT|SEVERITY|ANALYSIS|ATT(?:&|A)?CK)(?:\*{1,2}|_{1,2})?\s*:)(.*)$",
+    r"^(\s*(?:\*{1,2}|_{1,2})?(?:VERDICT|SEVERITY|CONFIDENCE|ANALYSIS|ATT(?:&|A)?CK)(?:\*{1,2}|_{1,2})?\s*:)(.*)$",
     re.IGNORECASE,
 )
 PDF_METADATA_UNSAFE_PATTERN = re.compile(r"[^A-Za-z0-9 .\-:/()]")
@@ -127,14 +129,8 @@ def _sanitize_pdf_metadata(text: Any) -> str:
 
 
 def extract_verdict_and_severity(response: str) -> Tuple[str, Optional[int]]:
-    if not response:
-        return VERDICT_UNKNOWN, None
-    text = response if isinstance(response, str) else str(response)
-    verdict_match = VERDICT_PATTERN.search(text)
-    severity_match = SEVERITY_PATTERN.search(text)
-    verdict = verdict_match.group(1).upper() if verdict_match else VERDICT_UNKNOWN
-    severity = int(severity_match.group(1)) if severity_match else None
-    return verdict, severity
+    parsed = parse_raw_classification(response)
+    return parsed.verdict, parsed.severity
 
 
 def _first_non_empty(*values: Any, default: str = DEFAULT_UNKNOWN) -> str:
@@ -372,6 +368,54 @@ def _resolve_digest(batch: Dict[str, Any], events: List[str]) -> Tuple[str, Dict
     return digest_text, _normalize_digest_stats(raw_digest_stats)
 
 
+def _resolve_classification(
+    source: Dict[str, Any],
+    response: str,
+    context: ClassificationContext,
+) -> Dict[str, Any]:
+    existing = source.get("classification")
+    if isinstance(existing, dict) and str(existing.get("verdict") or "").strip().upper() in VALID_VERDICTS:
+        verdict = str(existing.get("verdict")).strip().upper()
+        raw_sev = existing.get("severity")
+        severity = _safe_int(raw_sev, -1) if raw_sev is not None else None
+        if severity is not None and not (SEVERITY_MIN <= severity <= SEVERITY_MAX):
+            severity = None
+        raw_conf = str(existing.get("confidence") or "").strip().upper()
+        confidence = raw_conf if raw_conf in VALID_CONFIDENCES else CONFIDENCE_LOW
+        raw_adj = existing.get("adjustments")
+        adjustments = [str(item).strip() for item in raw_adj if str(item).strip()] if isinstance(raw_adj, list) else []
+        return {
+            "verdict": verdict,
+            "severity": severity,
+            "severity_label": severity_label_for(severity),
+            "confidence": confidence,
+            "adjustments": adjustments,
+        }
+
+    computed = classify_batch_response(response, context)
+    verdict = computed.verdict
+    severity = computed.severity
+    confidence = computed.confidence
+    adjustments = list(computed.adjustments)
+
+    if computed.raw_verdict == VERDICT_UNKNOWN and source.get("verdict"):
+        candidate_verdict = str(source.get("verdict")).strip().upper()
+        if candidate_verdict in (VERDICT_SAFE, VERDICT_SUSPICIOUS, VERDICT_THREAT):
+            verdict = candidate_verdict
+    if computed.raw_severity is None and source.get("severity") is not None:
+        candidate_sev = _safe_int(source.get("severity"), -1)
+        if SEVERITY_MIN <= candidate_sev <= SEVERITY_MAX:
+            severity = candidate_sev
+
+    return {
+        "verdict": verdict,
+        "severity": severity,
+        "severity_label": severity_label_for(severity),
+        "confidence": confidence,
+        "adjustments": adjustments,
+    }
+
+
 def prepare_batch_report_data(
     batch: dict,
     *,
@@ -389,15 +433,20 @@ def prepare_batch_report_data(
     event_count = _safe_int(source.get("event_count"), len(events)) if source.get("event_count") is not None else len(events)
 
     response = str(source.get("response") or "")
-    verdict, severity = extract_verdict_and_severity(response)
-    if verdict == VERDICT_UNKNOWN and source.get("verdict"):
-        candidate_verdict = str(source.get("verdict")).strip().upper()
-        if candidate_verdict in (VERDICT_SAFE, VERDICT_SUSPICIOUS, VERDICT_THREAT):
-            verdict = candidate_verdict
-    if severity is None and source.get("severity") is not None:
-        candidate_sev = _safe_int(source.get("severity"), -1)
-        if SEVERITY_MIN <= candidate_sev <= SEVERITY_MAX:
-            severity = candidate_sev
+    rag = _normalize_rag(source.get("rag"))
+    attack = _normalize_attack(source.get("attack"))
+    search = _normalize_search(source.get("search"))
+    digest_text, digest_stats = _resolve_digest(source, events)
+    classification = _resolve_classification(
+        source,
+        response,
+        ClassificationContext(
+            digest_stats=digest_stats,
+            rag=rag,
+            search=search,
+            external=bool(external),
+        ),
+    )
 
     created_source = source.get("created_at") if source.get("created_at") is not None else source.get("timestamp")
     created_at = _format_timestamp(created_source)
@@ -419,7 +468,6 @@ def prepare_batch_report_data(
     raw_warnings = source.get("factual_warnings")
     factual_warnings = [str(w).strip() for w in raw_warnings if str(w).strip()] if isinstance(raw_warnings, list) else []
 
-    digest_text, digest_stats = _resolve_digest(source, events)
     sample_events = [_truncate_text(line, SAMPLE_EVENT_MAX_CHARS) for line in events[-MAX_SAMPLE_EVENTS:]]
 
     return {
@@ -432,14 +480,17 @@ def prepare_batch_report_data(
         "event_count": event_count,
         "duration": round(_safe_float(source.get("duration"), 0.0), 2),
         "tokens": _safe_int(source.get("tokens"), 0),
-        "verdict": verdict,
-        "severity": severity,
+        "verdict": classification["verdict"],
+        "severity": classification["severity"],
+        "severity_label": classification["severity_label"],
+        "confidence": classification["confidence"],
+        "classification_adjustments": classification["adjustments"],
         "response": response,
         "llm_provider": llm_provider,
         "llm_model": llm_model,
-        "rag": _normalize_rag(source.get("rag")),
-        "attack": _normalize_attack(source.get("attack")),
-        "search": _normalize_search(source.get("search")),
+        "rag": rag,
+        "attack": attack,
+        "search": search,
         "factual_warnings": factual_warnings,
         "digest_stats": digest_stats,
         "digest_text": digest_text,
@@ -447,7 +498,19 @@ def prepare_batch_report_data(
     }
 
 
+def _confidence_color(confidence: str) -> str:
+    if confidence == CONFIDENCE_HIGH:
+        return "sevLow"
+    if confidence == CONFIDENCE_MEDIUM:
+        return "sevMid"
+    if confidence == CONFIDENCE_LOW:
+        return "sevHigh"
+    return "maltraceMuted"
+
+
 def _severity_color(verdict: str, severity: Optional[int]) -> str:
+    if verdict == VERDICT_UNKNOWN:
+        return "maltraceMuted"
     if verdict == VERDICT_THREAT or (severity is not None and severity >= SEVERITY_HIGH_THRESHOLD):
         return "sevHigh"
     if verdict == VERDICT_SUSPICIOUS or (severity is not None and severity == SEVERITY_MID_THRESHOLD):
@@ -576,19 +639,25 @@ def _render_alert_box(title: str, items: List[str], frame_color: str, fill_tint:
     ])
 
 
-def _render_preamble(report_data: Dict[str, Any]) -> str:
-    label = report_data["label"]
-    pdf_title = _sanitize_pdf_metadata(f"MalTrace Analysis Report - {label}")
-    header_label = escape_latex(label)
-    generated_at = escape_latex(report_data["generated_at"])
+def _render_preamble_document(
+    pdf_title: str,
+    header_subtitle: str,
+    header_label: str,
+    generated_at: str,
+) -> str:
+    safe_pdf_title = _sanitize_pdf_metadata(pdf_title)
+    safe_subtitle = escape_latex(header_subtitle)
+    safe_label = escape_latex(header_label)
+    safe_generated = escape_latex(generated_at)
     return "\n".join([
         r"\documentclass[10pt,a4paper]{article}",
         r"\usepackage[utf8]{inputenc}",
         r"\usepackage[T1]{fontenc}",
         r"\usepackage{lmodern}",
         r"\usepackage{textcomp}",
-        r"\usepackage[a4paper,margin=1.8cm,headheight=20pt]{geometry}",
+        r"\usepackage[a4paper,margin=1.8cm,headheight=22pt]{geometry}",
         r"\usepackage{xcolor}",
+        r"\usepackage{tikz}",
         r"\usepackage{booktabs}",
         r"\usepackage{tabularx}",
         r"\usepackage{array}",
@@ -598,8 +667,9 @@ def _render_preamble(report_data: Dict[str, Any]) -> str:
         r"\usepackage{microtype}",
         r"\usepackage{lastpage}",
         r"\usepackage[hidelinks]{hyperref}",
-        rf"\hypersetup{{pdfauthor={{MalTrace}},pdftitle={{{pdf_title}}}}}",
+        rf"\hypersetup{{pdfauthor={{MalTrace}},pdftitle={{{safe_pdf_title}}}}}",
         "",
+        r"\definecolor{maltraceAccent}{HTML}{E11D48}",
         r"\definecolor{maltraceCrimson}{HTML}{8B1E24}",
         r"\definecolor{maltraceDark}{HTML}{1F2328}",
         r"\definecolor{maltraceMuted}{HTML}{57606A}",
@@ -609,14 +679,31 @@ def _render_preamble(report_data: Dict[str, Any]) -> str:
         r"\definecolor{sevMid}{HTML}{9A6700}",
         r"\definecolor{sevHigh}{HTML}{CF222E}",
         "",
+        r"\newcommand{\maltracelogo}[2]{%",
+        r"  \begin{tikzpicture}[x=#1,y=#1,baseline=(current bounding box.center)]",
+        r"    \begin{scope}[draw=maltraceAccent,line width=#2,line cap=round]",
+        r"      \draw (40,56) -- (18,72);",
+        r"      \draw (38,50) -- (12,56);",
+        r"      \draw (38,42) -- (12,34);",
+        r"      \draw (40,35) -- (18,18);",
+        r"      \draw (60,56) -- (82,72);",
+        r"      \draw (62,50) -- (88,56);",
+        r"      \draw (62,42) -- (88,34);",
+        r"      \draw (60,35) -- (82,18);",
+        r"    \end{scope}",
+        r"    \fill[maltraceAccent] (50,40) ellipse [x radius=17, y radius=14];",
+        r"    \fill[maltraceAccent] (50,59) ellipse [x radius=9, y radius=8];",
+        r"  \end{tikzpicture}%",
+        r"}",
+        "",
         r"\color{maltraceDark}",
         r"\setlength{\parindent}{0pt}",
         r"\setlength{\parskip}{4pt}",
         r"\pagestyle{fancy}",
         r"\fancyhf{}",
-        r"\fancyhead[L]{\small\color{maltraceMuted}\textbf{MalTrace} Telemetry Analysis Report}",
-        rf"\fancyhead[R]{{\small\color{{maltraceMuted}}{header_label}}}",
-        rf"\fancyfoot[L]{{\footnotesize\color{{maltraceMuted}}Generated {generated_at}}}",
+        rf"\fancyhead[L]{{\raisebox{{0.4ex}}{{\maltracelogo{{0.04mm}}{{0.28mm}}}}\hspace{{0.45em}}{{\small\color{{maltraceMuted}}\textbf{{MalTrace}} {safe_subtitle}}}}}",
+        rf"\fancyhead[R]{{\small\color{{maltraceMuted}}{safe_label}}}",
+        rf"\fancyfoot[L]{{\footnotesize\color{{maltraceMuted}}Generated {safe_generated}}}",
         r"\fancyfoot[R]{\footnotesize\color{maltraceMuted}Page \thepage\ of \pageref{LastPage}}",
         r"\renewcommand{\headrulewidth}{0.4pt}",
         r"\renewcommand{\footrulewidth}{0.4pt}",
@@ -624,38 +711,76 @@ def _render_preamble(report_data: Dict[str, Any]) -> str:
         r"\renewcommand{\footrule}{\hbox to\headwidth{\color{maltraceBorder}\leaders\hrule height \footrulewidth\hfill}}",
         "",
         r"\newcommand{\reportsection}[1]{%",
-        r"  \vspace{0.9em}%",
-        r"  \noindent{\large\bfseries\color{maltraceCrimson}#1}\par%",
-        r"  \vspace{0.2em}%",
-        r"  \noindent{\color{maltraceBorder}\rule{\linewidth}{0.6pt}}\par%",
-        r"  \vspace{0.45em}%",
+        r"  \par\addvspace{0.9em}\goodbreak%",
+        r"  \noindent{\large\bfseries\color{maltraceCrimson}#1}\par\nopagebreak[4]%",
+        r"  \vspace{0.2em}\nopagebreak[4]%",
+        r"  \noindent{\color{maltraceBorder}\rule{\linewidth}{0.6pt}}\par\nopagebreak[4]%",
+        r"  \vspace{0.45em}\nopagebreak[4]%",
         r"}",
     ])
+
+
+def _render_preamble(report_data: Dict[str, Any]) -> str:
+    label = report_data["label"]
+    return _render_preamble_document(
+        pdf_title=f"MalTrace Analysis Report - {label}",
+        header_subtitle="Telemetry Analysis Report",
+        header_label=label,
+        generated_at=report_data["generated_at"],
+    )
+
+
+def _render_document_banner(title_suffix: str, subtitle: str) -> List[str]:
+    return [
+        r"\noindent\begin{minipage}[c]{11mm}",
+        r"\maltracelogo{0.12mm}{0.72mm}",
+        r"\end{minipage}\hspace{2.5mm}\begin{minipage}[c]{\dimexpr\linewidth-13.5mm\relax}",
+        rf"{{\LARGE\bfseries\color{{maltraceCrimson}}MalTrace}}\hspace{{0.4em}}{{\Large\color{{maltraceDark}}{escape_latex(title_suffix)}}}\par",
+        r"\vspace{1.5pt}",
+        rf"{{\small\color{{maltraceMuted}}{escape_latex(subtitle)}}}\par",
+        r"\end{minipage}\par",
+        r"\vspace{0.35em}\noindent{\color{maltraceCrimson}\rule{\linewidth}{1.2pt}}\par\vspace{0.6em}",
+    ]
 
 
 def _render_section_executive_summary(report_data: Dict[str, Any]) -> str:
     verdict = report_data["verdict"]
     severity = report_data["severity"]
+    confidence = report_data.get("confidence", CONFIDENCE_LOW)
+    adjustments = report_data.get("classification_adjustments") or []
     sev_color = _severity_color(verdict, severity)
-    severity_text = f"{severity} / 5" if severity is not None else "N/A"
+    conf_color = _confidence_color(confidence)
+    severity_text = format_severity_display(severity)
     analysis_kind = "External Log Upload" if report_data["external"] else "Live Telemetry Batch"
     llm_label = f"{report_data['llm_provider']} / {report_data['llm_model']}"
     duration_text = f"{report_data['duration']} s"
 
-    return "\n".join([
-        r"\noindent{\LARGE\bfseries\color{maltraceCrimson}MalTrace} \hspace{0.4em} {\Large\color{maltraceDark}Security Analysis Report}\par",
-        rf"\noindent{{\small\color{{maltraceMuted}}{escape_latex(report_data['label'])} -- {escape_latex(analysis_kind)}}}\par",
-        r"\vspace{0.2em}\noindent{\color{maltraceCrimson}\rule{\linewidth}{1.2pt}}\par\vspace{0.6em}",
+    lines = [
+        *_render_document_banner(
+            "Security Analysis Report",
+            f"{report_data['label']} -- {analysis_kind}",
+        ),
         r"\reportsection{1. Executive Summary}",
         rf"\begin{{tcolorbox}}[colback=maltraceBg,colframe={sev_color},boxrule=0.7pt,leftrule=4pt,arc=2pt,left=10pt,right=10pt,top=8pt,bottom=8pt]",
         r"\begin{tabularx}{\linewidth}{@{}l X l X@{}}",
-        rf"\textbf{{Verdict:}} & {{\bfseries\large\color{{{sev_color}}}{escape_latex(verdict)}}} & \textbf{{Severity:}} & {{\bfseries\large\color{{{sev_color}}}{escape_latex(severity_text)}}} \\[4pt]",
-        rf"\textbf{{Analysis Type:}} & {escape_latex(analysis_kind)} & \textbf{{Status:}} & {escape_latex(report_data['status'])} \\[2pt]",
-        rf"\textbf{{Created At:}} & {escape_latex(report_data['created_at'])} & \textbf{{Events:}} & {escape_latex(report_data['event_count'])} \\[2pt]",
-        rf"\textbf{{LLM Engine:}} & {escape_latex(llm_label)} & \textbf{{Duration / Tokens:}} & {escape_latex(duration_text)} / {escape_latex(report_data['tokens'])} \\",
+        rf"\textbf{{Verdict:}} & \leavevmode{{\bfseries\large\color{{{sev_color}}}{escape_latex(verdict)}}} & \textbf{{Severity:}} & \leavevmode{{\bfseries\large\color{{{sev_color}}}{escape_latex(severity_text)}}} \\[4pt]",
+        rf"\textbf{{Confidence:}} & \leavevmode{{\bfseries\color{{{conf_color}}}{escape_latex(confidence)}}} & \textbf{{Status:}} & {escape_latex(report_data['status'])} \\[2pt]",
+        rf"\textbf{{Analysis Type:}} & {escape_latex(analysis_kind)} & \textbf{{Events:}} & {escape_latex(report_data['event_count'])} \\[2pt]",
+        rf"\textbf{{Created At:}} & {escape_latex(report_data['created_at'])} & \textbf{{Duration / Tokens:}} & {escape_latex(duration_text)} / {escape_latex(report_data['tokens'])} \\[2pt]",
+        rf"\textbf{{LLM Engine:}} & \multicolumn{{3}}{{l}}{{{escape_latex(llm_label)}}} \\",
         r"\end{tabularx}",
         r"\end{tcolorbox}",
-    ])
+    ]
+    if adjustments:
+        lines.append(
+            _render_alert_box(
+                "Deterministic Classification Adjustments",
+                adjustments,
+                "sevMid",
+                "sevMid!8",
+            )
+        )
+    return "\n".join(lines)
 
 
 def _render_section_telemetry(report_data: Dict[str, Any]) -> str:
@@ -965,5 +1090,374 @@ def build_analysis_report(
     timeout_seconds: int = DEFAULT_COMPILE_TIMEOUT_SECONDS,
 ) -> Tuple[str, bytes]:
     tex_source = build_analysis_tex(batch, external=external, llm_info=llm_info)
+    pdf_bytes = compile_latex_to_pdf(tex_source, timeout_seconds=timeout_seconds)
+    return tex_source, pdf_bytes
+
+
+def _format_batch_id_refs(batch_ids: List[int]) -> str:
+    if not batch_ids:
+        return "-"
+    return ", ".join(f"#{bid}" for bid in batch_ids)
+
+
+def _render_narrative_block(text: str) -> str:
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return ""
+    lines = [r"{\sloppy"]
+    for raw_line in cleaned.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        stripped = raw_line.strip()
+        if not stripped:
+            lines.append(r"\vspace{0.35em}\par")
+        else:
+            safe = escape_latex(_break_long_tokens(stripped, PARAGRAPH_TOKEN_MAX_CHARS))
+            lines.append(r"\noindent " + safe + r"\par")
+    lines.append("}")
+    return "\n".join(lines)
+
+
+def _render_final_section_executive_summary(final_data: Dict[str, Any]) -> str:
+    cls = final_data["run_classification"]
+    counts = cls["counts"]
+    verdict = cls["verdict"]
+    severity = cls["severity"]
+    confidence = cls.get("confidence", CONFIDENCE_LOW)
+    adjustments = cls.get("adjustments") or []
+    sev_color = _severity_color(verdict, severity)
+    conf_color = _confidence_color(confidence)
+    severity_text = format_severity_display(severity)
+    breakdown = (
+        f"{counts.get('THREAT', 0)} THREAT, {counts.get('SUSPICIOUS', 0)} SUSPICIOUS, "
+        f"{counts.get('SAFE', 0)} SAFE, {counts.get('UNKNOWN', 0)} UNKNOWN"
+    )
+    window_text = f"{final_data['window_start']} to {final_data['window_end']}"
+    llm_label = f"{final_data['llm_provider']} / {final_data['llm_model']}"
+    synthesis = final_data.get("synthesis") or {}
+    synthesis_mode = str(final_data.get("synthesis_mode") or "deterministic")
+
+    lines = [
+        *_render_document_banner(
+            "Consolidated Run Analysis Report",
+            f"{final_data['total_batches']} completed batch(es) -- {len(final_data['flagged_batch_ids'])} suspicious/threat",
+        ),
+        r"\reportsection{1. Run Executive Summary}",
+        rf"\begin{{tcolorbox}}[colback=maltraceBg,colframe={sev_color},boxrule=0.7pt,leftrule=4pt,arc=2pt,left=10pt,right=10pt,top=8pt,bottom=8pt]",
+        r"\begin{tabularx}{\linewidth}{@{}l X l X@{}}",
+        rf"\textbf{{Overall Verdict:}} & \leavevmode{{\bfseries\large\color{{{sev_color}}}{escape_latex(verdict)}}} & \textbf{{Overall Severity:}} & \leavevmode{{\bfseries\large\color{{{sev_color}}}{escape_latex(severity_text)}}} \\[4pt]",
+        rf"\textbf{{Confidence:}} & \leavevmode{{\bfseries\color{{{conf_color}}}{escape_latex(confidence)}}} & \textbf{{Synthesis Mode:}} & {escape_latex(synthesis_mode)} \\[2pt]",
+        rf"\textbf{{Batches Analyzed:}} & {escape_latex(final_data['total_batches'])} ({escape_latex(breakdown)}) & \textbf{{Flagged Batches:}} & {escape_latex(len(final_data['flagged_batch_ids']))} \\[2pt]",
+        rf"\textbf{{Run Window:}} & \multicolumn{{3}}{{l}}{{{escape_latex(window_text)}}} \\[2pt]",
+        rf"\textbf{{LLM Engine:}} & \multicolumn{{3}}{{l}}{{{escape_latex(llm_label)}}} \\",
+        r"\end{tabularx}",
+        r"\end{tcolorbox}",
+    ]
+
+    if adjustments:
+        lines.append(
+            _render_alert_box(
+                "Deterministic Run Classification Adjustments",
+                adjustments,
+                "sevMid",
+                "sevMid!8",
+            )
+        )
+
+    exec_summary = str(synthesis.get("executive_summary") or "").strip()
+    if exec_summary:
+        lines.append(r"\vspace{0.5em}\noindent\textbf{Executive Narrative}\par\vspace{0.2em}")
+        lines.append(_render_narrative_block(exec_summary))
+
+    note = str(synthesis.get("note") or "").strip()
+    if note:
+        lines.append(
+            r"\vspace{0.25em}\noindent{\footnotesize\color{maltraceMuted}\textit{"
+            + escape_latex(note)
+            + r"}}\par"
+        )
+    return "\n".join(lines)
+
+
+def _render_final_section_timeline_and_chain(final_data: Dict[str, Any]) -> str:
+    timeline = final_data.get("timeline") or []
+    synthesis = final_data.get("synthesis") or {}
+    lines = [r"\reportsection{2. Consolidated Attack Chain \& Behavioral Timeline}"]
+
+    if timeline:
+        lines.extend([
+            r"\begin{tabularx}{\linewidth}{@{}l l l l X@{}}",
+            r"\toprule",
+            r"\textbf{Batch} & \textbf{Verdict} & \textbf{Severity} & \textbf{Conf.} & \textbf{RAG Category \& Summary} \\",
+            r"\midrule",
+        ])
+        for item in timeline:
+            sev_color = _severity_color(item["verdict"], item["severity"])
+            sev_str = f"{item['severity']}/5 ({item['severity_label']})" if item["severity"] is not None else "N/A"
+            summary_body = f"[{item['rag_category']}] {item['summary']}"
+            safe_summary = _escape_latex_safe_brackets(_break_long_tokens(summary_body, 55))
+            lines.append(
+                rf"{{}}\#{escape_latex(item['id'])} & "
+                rf"{{\bfseries\color{{{sev_color}}}{escape_latex(item['verdict'])}}} & "
+                rf"{_escape_latex_safe_brackets(sev_str)} & "
+                rf"{escape_latex(item['confidence'])} & "
+                rf"{safe_summary} \\"
+            )
+        lines.extend([r"\bottomrule", r"\end{tabularx}"])
+    else:
+        lines.append(r"{\color{maltraceMuted}\textit{No suspicious, threat, or unknown batches were recorded during this run.}}\par")
+
+    for heading, key in (
+        ("End-to-End Attack Chain", "attack_chain"),
+        ("Behavioral Profile", "behavioral_profile"),
+        ("Recommended Actions", "recommendations"),
+    ):
+        body = str(synthesis.get(key) or "").strip()
+        if body:
+            lines.append(
+                rf"\par\addvspace{{0.55em}}\goodbreak\noindent\textbf{{{escape_latex(heading)}}}\par\nopagebreak[4]\vspace{{0.2em}}\nopagebreak[4]"
+            )
+            lines.append(_render_narrative_block(body))
+
+    return "\n".join(lines)
+
+
+def _render_final_section_attack(final_data: Dict[str, Any]) -> str:
+    attack = final_data.get("attack") or {}
+    techniques = attack.get("techniques") or []
+    version = str(attack.get("version") or "").strip()
+    version_suffix = f" (Enterprise v{version})" if version else ""
+    lines = [rf"\reportsection{{3. Consolidated MITRE ATT\&CK Coverage{escape_latex(version_suffix)}}}"]
+
+    if not techniques:
+        lines.append(r"{\color{maltraceMuted}\textit{No validated MITRE ATT\&CK techniques were mapped across the flagged batches.}}\par")
+        return "\n".join(lines)
+
+    lines.extend([
+        r"\begin{tabularx}{\linewidth}{@{}l l X l l@{}}",
+        r"\toprule",
+        r"\textbf{ID} & \textbf{Technique} & \textbf{Tactics} & \textbf{Batches} & \textbf{Notes} \\",
+        r"\midrule",
+    ])
+    for tech in techniques:
+        note = f"Replaces {tech['replaces']}" if tech.get("replaces") else "-"
+        lines.append(
+            rf"{{}}\textbf{{{_escape_latex_safe_brackets(tech['id'])}}} & "
+            rf"{_escape_latex_safe_brackets(tech.get('name') or '-')} & "
+            rf"{_escape_latex_safe_brackets(tech.get('tactic') or '-')} & "
+            rf"{_escape_latex_safe_brackets(_format_batch_id_refs(tech.get('batch_ids') or []))} & "
+            rf"{_escape_latex_safe_brackets(note)} \\"
+        )
+    lines.extend([r"\bottomrule", r"\end{tabularx}"])
+    return "\n".join(lines)
+
+
+def _render_final_section_iocs(final_data: Dict[str, Any]) -> str:
+    processes = final_data.get("processes") or []
+    iocs = final_data.get("iocs") or {}
+    network = iocs.get("network") or []
+    paths = iocs.get("paths") or []
+    lines = [r"\reportsection{4. Consolidated Indicators \& External Reputation (IOCs)}"]
+
+    lines.append(r"\noindent\textbf{Key Processes Across Flagged Batches}\par\vspace{0.2em}")
+    if processes:
+        lines.extend([
+            r"\begin{tabularx}{\linewidth}{@{}l r r r l X@{}}",
+            r"\toprule",
+            r"\textbf{Process} & \textbf{PID} & \textbf{UID} & \textbf{Events} & \textbf{Batches} & \textbf{Event Kinds} \\",
+            r"\midrule",
+        ])
+        for proc in processes:
+            pid_str = "-" if proc.get("pid") is None else str(proc["pid"])
+            uid_str = "-" if proc.get("uid") is None else str(proc["uid"])
+            kinds_str = ", ".join(proc.get("kinds") or [])
+            lines.append(
+                rf"{{}}{_escape_latex_safe_brackets(_break_long_tokens(proc['comm'], 24))} & "
+                rf"{escape_latex(pid_str)} & {escape_latex(uid_str)} & {escape_latex(proc['count'])} & "
+                rf"{_escape_latex_safe_brackets(_format_batch_id_refs(proc.get('batch_ids') or []))} & "
+                rf"{_escape_latex_safe_brackets(_break_long_tokens(kinds_str, 40))} \\"
+            )
+        lines.extend([r"\bottomrule", r"\end{tabularx}"])
+    else:
+        lines.append(r"{\color{maltraceMuted}\textit{No recurring processes extracted from flagged batches.}}\par")
+
+    lines.append(r"\par\addvspace{0.55em}\goodbreak\noindent\textbf{Network Indicators \& External Reputation}\par\nopagebreak[4]\vspace{0.2em}\nopagebreak[4]")
+    if network:
+        lines.extend([
+            r"\begin{tabularx}{\linewidth}{@{}l l l X@{}}",
+            r"\toprule",
+            r"\textbf{Indicator} & \textbf{Type} & \textbf{Batches} & \textbf{Reputation / Assessment} \\",
+            r"\midrule",
+        ])
+        for item in network:
+            lines.append(
+                rf"{{}}{_escape_latex_safe_brackets(_break_long_tokens(item['indicator'], 36))} & "
+                rf"{_escape_latex_safe_brackets(item.get('type') or '-')} & "
+                rf"{_escape_latex_safe_brackets(_format_batch_id_refs(item.get('batch_ids') or []))} & "
+                rf"{_escape_latex_safe_brackets(_break_long_tokens(item.get('reputation') or 'External reputation not checked', 55))} \\"
+            )
+        lines.extend([r"\bottomrule", r"\end{tabularx}"])
+    else:
+        lines.append(r"{\color{maltraceMuted}\textit{No public IPs or domains extracted from flagged batches.}}\par")
+
+    lines.append(r"\par\addvspace{0.55em}\goodbreak\noindent\textbf{File \& Memory Paths Observed}\par\nopagebreak[4]\vspace{0.2em}\nopagebreak[4]")
+    if paths:
+        lines.extend([
+            r"\begin{tabularx}{\linewidth}{@{}X l l@{}}",
+            r"\toprule",
+            r"\textbf{Path / Artifact} & \textbf{Batches} & \textbf{Event Kinds} \\",
+            r"\midrule",
+        ])
+        for item in paths:
+            kinds_str = ", ".join(item.get("kinds") or [])
+            lines.append(
+                rf"{{}}{_escape_latex_safe_brackets(_break_long_tokens(item['path'], 52))} & "
+                rf"{_escape_latex_safe_brackets(_format_batch_id_refs(item.get('batch_ids') or []))} & "
+                rf"{_escape_latex_safe_brackets(_break_long_tokens(kinds_str, 30))} \\"
+            )
+        lines.extend([r"\bottomrule", r"\end{tabularx}"])
+    else:
+        lines.append(r"{\color{maltraceMuted}\textit{No file or memory paths extracted from flagged batches.}}\par")
+
+    return "\n".join(lines)
+
+
+def _render_final_section_telemetry_integrity(final_data: Dict[str, Any]) -> str:
+    integrity = final_data.get("telemetry_integrity") or {}
+    degraded = integrity.get("degraded_sensors") or []
+    unknown_batches = integrity.get("unknown_batches") or []
+    hyde_batches = integrity.get("hyde_degraded_batches") or []
+    synthesis_warnings = final_data.get("synthesis_factual_warnings") or []
+
+    lines = [
+        r"\reportsection{5. Telemetry Integrity, Blind Spots \& Factual Consistency}",
+        r"\begin{tabularx}{\linewidth}{@{}X r X r@{}}",
+        r"\toprule",
+        r"\textbf{Run Metric} & \textbf{Value} & \textbf{Run Metric} & \textbf{Value} \\",
+        r"\midrule",
+        rf"Total Events & {escape_latex(integrity.get('total_events', 0))} & Lost Events & {escape_latex(integrity.get('total_lost_events', 0))} \\",
+        rf"Parsed Events & {escape_latex(integrity.get('total_parsed', 0))} & Auth Failures & {escape_latex(integrity.get('total_auth_failures', 0))} \\",
+        rf"Unparsed Events & {escape_latex(integrity.get('total_unparsed', 0))} & UNKNOWN (Blind) Batches & {escape_latex(len(unknown_batches))} \\",
+        rf"Degraded Sensors & {escape_latex(len(degraded))} & HyDE Degraded Batches & {escape_latex(len(hyde_batches))} \\",
+        r"\bottomrule",
+        r"\end{tabularx}",
+    ]
+
+    if degraded:
+        lines.extend([
+            r"\vspace{0.5em}\par",
+            r"\begin{tabularx}{\linewidth}{@{}X l l r r@{}}",
+            r"\toprule",
+            r"\textbf{Sensor} & \textbf{First Dead} & \textbf{First Silent} & \textbf{Gaps} & \textbf{Restarts} \\",
+            r"\midrule",
+        ])
+        for rec in degraded:
+            dead_str = f"#{rec['first_dead_batch']}" if rec.get("first_dead_batch") is not None else "-"
+            silent_str = f"#{rec['first_silent_batch']}" if rec.get("first_silent_batch") is not None else "-"
+            lines.append(
+                rf"{{}}{_escape_latex_safe_brackets(rec['sensor'])} & "
+                rf"{escape_latex(dead_str)} & {escape_latex(silent_str)} & "
+                rf"{escape_latex(rec.get('gaps', 0))} & {escape_latex(rec.get('restarts', 0))} \\"
+            )
+        lines.extend([r"\bottomrule", r"\end{tabularx}"])
+
+    blind_alerts: List[str] = []
+    if unknown_batches:
+        blind_alerts.append(
+            f"Batches classified as UNKNOWN due to degraded telemetry: {_format_batch_id_refs(unknown_batches)}."
+        )
+    if integrity.get("total_lost_events", 0) > 0:
+        blind_alerts.append(
+            f"Total lost telemetry events across the run: {integrity['total_lost_events']} (event counts are lower bounds)."
+        )
+    if integrity.get("total_auth_failures", 0) > 0:
+        blind_alerts.append(
+            f"Total rejected telemetry frames (HMAC/replay failures): {integrity['total_auth_failures']}."
+        )
+    if hyde_batches:
+        blind_alerts.append(
+            f"HyDE retrieval degraded in batches: {_format_batch_id_refs(hyde_batches)}."
+        )
+    if blind_alerts:
+        lines.append(_render_alert_box("Run Telemetry & Blind-Spot Warnings", blind_alerts, "maltraceCrimson", "maltraceCrimson!6"))
+
+    if synthesis_warnings:
+        lines.append(
+            _render_alert_box(
+                "Consolidated Synthesis Factual Warnings (Unverified Claims)",
+                synthesis_warnings,
+                "sevMid",
+                "sevMid!8",
+            )
+        )
+    return "\n".join(lines)
+
+
+def _render_final_section_appendix(final_data: Dict[str, Any]) -> str:
+    appendix = final_data.get("appendix") or []
+    lines = [r"\reportsection{6. Per-Batch Evidence Appendix (Suspicious \& Threat)}"]
+    if not appendix:
+        lines.append(r"{\color{maltraceMuted}\textit{No suspicious or threat batches to include in the appendix.}}\par")
+        return "\n".join(lines)
+
+    for entry in appendix:
+        sev_color = _severity_color(entry["verdict"], entry["severity"])
+        sev_text = format_severity_display(entry["severity"])
+        header_line = (
+            f"Batch #{entry['id']} ({entry['timestamp']}) -- "
+            f"{entry['verdict']} | Severity {sev_text} | Confidence {entry['confidence']} | "
+            f"RAG: {entry['rag_category']} ({entry['rag_confidence']})"
+        )
+        lines.append(
+            rf"\vspace{{0.55em}}\goodbreak\noindent{{\bfseries\color{{{sev_color}}}{_escape_latex_safe_brackets(header_line)}}}\par\nopagebreak[4]"
+        )
+        if entry.get("analysis"):
+            lines.append(_render_narrative_block(entry["analysis"]))
+        if entry.get("factual_warnings"):
+            lines.append(
+                _render_alert_box(
+                    f"Batch #{entry['id']} Factual Warnings",
+                    entry["factual_warnings"],
+                    "sevMid",
+                    "sevMid!8",
+                )
+            )
+        digest_lines = entry.get("digest_lines") or []
+        if digest_lines:
+            lines.append(_render_monospace_block(digest_lines, len(digest_lines), "No batch digest available."))
+    return "\n".join(lines)
+
+
+def render_final_report_latex(final_data: dict) -> str:
+    header_label = f"Consolidated Run ({final_data['total_batches']} batches)"
+    parts = [
+        _render_preamble_document(
+            pdf_title=f"MalTrace Consolidated Run Report - {final_data['total_batches']} batches",
+            header_subtitle="Consolidated Run Analysis Report",
+            header_label=header_label,
+            generated_at=final_data["generated_at"],
+        ),
+        "",
+        r"\begin{document}",
+        _render_final_section_executive_summary(final_data),
+        _render_final_section_timeline_and_chain(final_data),
+        _render_final_section_attack(final_data),
+        _render_final_section_iocs(final_data),
+        _render_final_section_telemetry_integrity(final_data),
+        _render_final_section_appendix(final_data),
+        r"\end{document}",
+        "",
+    ]
+    return "\n".join(parts)
+
+
+def build_final_report_tex(final_data: dict) -> str:
+    return render_final_report_latex(final_data)
+
+
+def build_final_report(
+    final_data: dict,
+    *,
+    timeout_seconds: int = DEFAULT_COMPILE_TIMEOUT_SECONDS,
+) -> Tuple[str, bytes]:
+    tex_source = build_final_report_tex(final_data)
     pdf_bytes = compile_latex_to_pdf(tex_source, timeout_seconds=timeout_seconds)
     return tex_source, pdf_bytes

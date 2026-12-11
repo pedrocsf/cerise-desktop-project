@@ -177,6 +177,97 @@
       box-shadow: 0 0 8px var(--red)
     }
 
+    .sev-dot.sev-unknown {
+      background: var(--muted);
+      box-shadow: 0 0 6px rgba(154, 154, 154, 0.5)
+    }
+
+    .cls-badges {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-top: 8px
+    }
+
+    .cls-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 9px;
+      border-radius: var(--pill);
+      font-size: 11px;
+      font-weight: 600;
+      font-family: var(--font-mono);
+      letter-spacing: 0.02em;
+      border: 1px solid var(--border);
+      color: var(--text)
+    }
+
+    .cls-pill.sev-low {
+      color: var(--green);
+      border-color: rgba(74, 222, 128, 0.35);
+      background: rgba(74, 222, 128, 0.08)
+    }
+
+    .cls-pill.sev-mid {
+      color: var(--amber);
+      border-color: rgba(251, 191, 36, 0.35);
+      background: rgba(251, 191, 36, 0.08)
+    }
+
+    .cls-pill.sev-high {
+      color: var(--red);
+      border-color: rgba(248, 113, 113, 0.35);
+      background: rgba(248, 113, 113, 0.08)
+    }
+
+    .cls-pill.sev-unknown {
+      color: var(--muted);
+      border-color: var(--border);
+      background: rgba(255, 255, 255, 0.04)
+    }
+
+    .cls-adjustments {
+      margin-top: 6px;
+      font-size: 11px;
+      color: var(--amber)
+    }
+
+    .final-report-box {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border)
+    }
+
+    .final-report-meta {
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 8px;
+      line-height: 1.4
+    }
+
+    .final-report-stale {
+      color: var(--amber);
+      font-weight: 600
+    }
+
+    .final-report-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px
+    }
+
+    .final-report-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none
+    }
+
     .main {
       display: flex;
       flex: 1;
@@ -732,6 +823,17 @@
           <div class="sidebar-title" style="margin-bottom:0">Batch History</div>
           <button id="export-zip-btn" onclick="exportBatches()" style="background:none;border:1px solid var(--border);color:var(--text);padding:4px 12px;border-radius:var(--pill);font-size:11px;cursor:pointer;font-family:var(--font-sans);transition:border-color .2s" onmouseover="this.style.borderColor='var(--accent)'" onmouseout="this.style.borderColor='var(--border)'">⬇ Export ZIP</button>
         </div>
+        <div class="final-report-box" id="final-report-box">
+          <div class="final-report-meta" id="final-report-meta">Consolidated Report: loading...</div>
+          <div class="final-report-controls">
+            <button class="report-btn report-btn-primary" id="final-report-gen-btn" onclick="generateFinalReport()">Final Report</button>
+            <label class="final-report-toggle" title="Include LLM narrative synthesis across suspicious/threat batches">
+              <input type="checkbox" id="final-report-use-llm" checked> LLM synthesis
+            </label>
+          </div>
+          <div id="final-report-downloads" style="margin-top:8px"></div>
+          <div class="report-error" id="final-report-err"></div>
+        </div>
         <div id="analysis-progress" style="display:none">
           <div class="progress-bar">
             <div class="progress-bar-inner"></div>
@@ -1142,7 +1244,7 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
     function renderDemoChat() {
       const exchanges = [
         ['user', "What's going on with this host? Give me a summary."],
-        ['bot', "Summary of the last 9 batches: an unprivileged shell (PID 4821, disguised as cnfg_updater) escalated to root via setresuid without going through sudo or a setuid binary (Batch #3). Seconds later the same chain (now PID 4903, root) executed code from an anonymous memfd with no file on disk (Batch #4) and opened an outbound connection to 185.220.101.47:4444 (Batch #5), consistent with a C2 beacon. It also probed /var/run/docker.sock from a separate low-priv process (Batch #6), and finally truncated auth.log and .bash_history (Batch #7) to cover its tracks. Then the same process (upd8r, PID 4903, root) killed three sensors with SIGKILL (Batch #8): the bpftrace probes for log_tampering, sensitive_file_acess and persistence_activity, whose final heartbeats arrived with a=0 before going silent. The batch summary raised a SENSOR HEALTH WARNING, and the analysis treats it as deliberate defense evasion following the log truncation in Batch #7. Finally, the host rejected 15 frames on the dead sensors' channel (12 bad_mac, 3 replay) in Batch #9, an attempt to inject or replay telemetry; telemetry authentication stopped them before they reached the pipeline.\n\nTotal: 6 THREAT verdicts, 2 SUSPICIOUS, 1 SAFE baseline."],
+        ['bot', "Summary of the last 10 batches: an unprivileged shell (PID 4821, disguised as cnfg_updater) escalated to root via setresuid without going through sudo or a setuid binary (Batch #3). Seconds later the same chain (now PID 4903, root) executed code from an anonymous memfd with no file on disk (Batch #4) and opened an outbound connection to 185.220.101.47:4444 (Batch #5), consistent with a C2 beacon. It also probed /var/run/docker.sock from a separate low-priv process (Batch #6), and finally truncated auth.log and .bash_history (Batch #7) to cover its tracks. Then the same process (upd8r, PID 4903, root) killed three sensors with SIGKILL (Batch #8): the bpftrace probes for log_tampering, sensitive_file_acess and persistence_activity, whose final heartbeats arrived with a=0 before going silent. The batch summary raised a SENSOR HEALTH WARNING, and the analysis treats it as deliberate defense evasion following the log truncation in Batch #7. Finally, the host rejected 15 frames on the dead sensors' channel (12 bad_mac, 3 replay) in Batch #9, an attempt to inject or replay telemetry; telemetry authentication stopped them before they reached the pipeline. In addition, Batch #10 captured an isolated run of the 32-bit Go ELF binary WTEpZSFwgb (Ransomware.Rex, PID 2074), executed from /tmp/rex_box/WTEpZSFwgb right after chmod, with DNS queries to ipinfo.io, ipv4.icanhazip.com, and www.trackip.net attributed directly to PID 2074 via dns_proc (instead of systemd-resolved).\n\nTotal: 7 THREAT verdicts, 2 SUSPICIOUS, 1 SAFE baseline."],
         ['user', 'Are all sensors still reporting?'],
         ['bot', "No. Three sensors stopped: log_tampering, sensitive_file_acess and persistence_activity. They were killed with SIGKILL in Batch #8 by process 4903 (upd8r, root), and none has sent a heartbeat since. Treat any later telemetry from those sensors as incomplete: absence of events there no longer means absence of activity. The pipeline caught this through the missing heartbeats, and the 15 frames forged on their channel (12 bad_mac, 3 replay) were rejected by telemetry authentication and never reached analysis."],
         ['user', 'Does this match a known malware family?'],
@@ -1151,6 +1253,8 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
         ['bot', "1. Isolate this host from the network immediately, the C2 channel is still reachable.\n2. Block 185.220.101.47 at the perimeter.\n3. Kill and preserve process 4903 and its tree for forensics before it's lost on reboot.\n4. Rotate any credentials that were valid on this host (root was reached, assume full compromise).\n5. Check cron, systemd timers, and ~/.ssh/authorized_keys for persistence before rebuilding."],
         ['user', "Why wasn't this blocked by sudo policies?"],
         ['bot', "It never touched sudo. The escalation called setresuid() directly from a process with a suid-root helper binary (/tmp/.X11-unix/.cache/upd8r) planted ahead of time. sudo policy and auditd rules keyed on sudo/su invocations won't see this; you'd need syscall-level monitoring, which is exactly what flagged it here, or restrict execution from world-writable directories like /tmp."],
+        ['user', 'What happened in Batch #10 with WTEpZSFwgb, and can I export a report?'],
+        ['bot', "WTEpZSFwgb (PID 2074) is a statically linked 32-bit Go ELF binary of Ransomware.Rex that was made executable with chmod and launched from /tmp/rex_box, where it tried to discover the host's public IP via ipinfo.io, ipv4.icanhazip.com, and www.trackip.net. Even though those lookups went through 127.0.0.53, the dns_proc sensor attributed them directly to PID 2074, resulting in a THREAT verdict with severity 4 (capped because the VM was network-isolated). To export the full report, open Batch #10 (or any completed analysis) and use PDF Report, Preview, or LaTeX (.tex) in the header."],
       ];
       chatMessages.innerHTML = '';
       exchanges.forEach(([role, text]) => {
@@ -1401,12 +1505,66 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
       prevVmRunning = s.vm_running;
     }
 
-    function severityDotClass(response) {
-      const m = response && response.match(/SEVERITY:\s*([1-5])/i);
-      if (!m) return '';
-      const sev = parseInt(m[1], 10);
-      const tier = sev === 1 ? 'sev-low' : sev <= 3 ? 'sev-mid' : 'sev-high';
-      return `<span class="sev-dot ${tier}" title="Severity ${sev}"></span>`;
+    const SEVERITY_LABELS_CLIENT = {
+      1: 'Informational',
+      2: 'Low',
+      3: 'Medium',
+      4: 'High',
+      5: 'Critical',
+    };
+
+    function resolveClassificationClient(batchOrResponse) {
+      if (batchOrResponse && typeof batchOrResponse === 'object' && batchOrResponse.classification && batchOrResponse.classification.verdict) {
+        return batchOrResponse.classification;
+      }
+      const response = typeof batchOrResponse === 'string' ? batchOrResponse : (batchOrResponse && batchOrResponse.response) || '';
+      if (!response) return null;
+      const vm = response.match(/\bVERDICT\b[\s*:`_]*(SAFE|SUSPICIOUS|THREAT|UNKNOWN)\b/i);
+      const sm = response.match(/\bSEVERITY\b[\s*:`_]*([1-5])(?:\s*\/\s*5)?\b/i);
+      const cm = response.match(/\bCONFIDENCE\b[\s*:`_]*(LOW|MEDIUM|HIGH)\b/i);
+      if (!vm && !sm) return null;
+      const verdict = vm ? vm[1].toUpperCase() : 'UNKNOWN';
+      const severity = sm ? parseInt(sm[1], 10) : null;
+      const confidence = cm ? cm[1].toUpperCase() : null;
+      return {
+        verdict,
+        severity,
+        severity_label: severity ? (SEVERITY_LABELS_CLIENT[severity] || 'Unknown') : 'Unknown',
+        confidence,
+        adjustments: [],
+      };
+    }
+
+    function classificationTierClass(cls) {
+      if (!cls) return 'sev-unknown';
+      if (cls.verdict === 'UNKNOWN') return 'sev-unknown';
+      if (cls.verdict === 'THREAT' || (cls.severity !== null && cls.severity >= 4)) return 'sev-high';
+      if (cls.verdict === 'SUSPICIOUS' || cls.severity === 3) return 'sev-mid';
+      if (cls.verdict === 'SAFE' || (cls.severity !== null && cls.severity <= 2)) return 'sev-low';
+      return 'sev-unknown';
+    }
+
+    function severityDotClass(batchOrResponse) {
+      const cls = resolveClassificationClient(batchOrResponse);
+      if (!cls) return '';
+      const tier = classificationTierClass(cls);
+      const sevText = cls.severity ? `Severity ${cls.severity}/5 (${cls.severity_label})` : 'Severity N/A';
+      const confText = cls.confidence ? ` · Confidence ${cls.confidence}` : '';
+      const title = `${cls.verdict} · ${sevText}${confText}`;
+      return `<span class="sev-dot ${tier}" title="${escapeHtml(title)}"></span>`;
+    }
+
+    function renderClassificationBadges(batch) {
+      const cls = resolveClassificationClient(batch);
+      if (!cls) return '';
+      const tier = classificationTierClass(cls);
+      const sevText = cls.severity ? `SEV ${cls.severity}/5 · ${cls.severity_label}` : 'SEV N/A';
+      const confTier = cls.confidence === 'HIGH' ? 'sev-low' : cls.confidence === 'MEDIUM' ? 'sev-mid' : 'sev-high';
+      const confPill = cls.confidence ? `<span class="cls-pill ${confTier}">CONF ${escapeHtml(cls.confidence)}</span>` : '';
+      const adj = Array.isArray(cls.adjustments) && cls.adjustments.length
+        ? `<div class="cls-adjustments">⚠ ${cls.adjustments.map(escapeHtml).join(' · ')}</div>`
+        : '';
+      return `<div class="cls-badges"><span class="cls-pill ${tier}">${escapeHtml(cls.verdict)}</span><span class="cls-pill ${tier}">${escapeHtml(sevText)}</span>${confPill}</div>${adj}`;
     }
 
     function renderBatchList() {
@@ -1414,7 +1572,7 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
       batchListEl.innerHTML = batches.map(b => {
         const sc = b.status === 'complete' ? 'status-complete' : b.status === 'analyzing' ? 'status-analyzing' : b.status === 'queued' ? 'status-queued' : 'status-error';
         const ic = b.status === 'complete' ? '✓' : b.status === 'analyzing' ? '⟳' : b.status === 'queued' ? '◎' : '✗';
-        const sevDot = severityDotClass(b.response);
+        const sevDot = severityDotClass(b);
         const searchIcon = (b.search_performed || (b.search && b.search.performed)) ? '<span title="External search performed" style="font-size:10px;margin-left:4px">🔍</span>' : '';
         return `<div class="batch-item ${b.id === activeBatchId ? 'active' : ''}" onclick="selectBatch(${b.id})"><div style="display:flex;align-items:center;justify-content:space-between"><div class="batch-id">Batch #${b.id}${searchIcon}</div>${sevDot}</div><div class="batch-meta">${b.event_count} events · ${timeAgo(b.timestamp)}</div><div class="batch-status ${sc}">${ic} ${b.status}${b.duration ? ' · ' + b.duration + 's' : ''}</div></div>`
       }).join('');
@@ -1525,6 +1683,117 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
       window.open(url, '_blank', 'noopener');
     }
 
+    let finalReportState = null;
+
+    function renderFinalReportStatus(st) {
+      finalReportState = st;
+      const metaEl = document.getElementById('final-report-meta');
+      const genBtn = document.getElementById('final-report-gen-btn');
+      const dlEl = document.getElementById('final-report-downloads');
+      const errEl = document.getElementById('final-report-err');
+      if (!metaEl || !genBtn || !dlEl || !errEl) return;
+
+      const counts = (st && st.eligible_counts) || { total_complete: 0, threat: 0, suspicious: 0, safe: 0, unknown: 0 };
+      const countLine = counts.total_complete
+        ? `${counts.threat} threat · ${counts.suspicious} suspicious · ${counts.total_complete} complete`
+        : 'No complete batches yet';
+
+      let statusSuffix = '';
+      if (st && st.status === 'generating') {
+        statusSuffix = ' · Generating...';
+      } else if (st && st.status === 'ready') {
+        const cls = st.run_classification;
+        const clsText = cls ? ` · ${cls.verdict} (${cls.severity ? cls.severity + '/5' : 'N/A'})` : '';
+        const staleHtml = st.stale ? ' <span class="final-report-stale">· Outdated (new batches)</span>' : '';
+        statusSuffix = `${clsText}${staleHtml}`;
+      }
+      metaEl.innerHTML = `Final Report: ${escapeHtml(countLine)}${statusSuffix}`;
+
+      const generating = st && st.status === 'generating';
+      genBtn.disabled = generating || counts.total_complete === 0;
+      genBtn.textContent = generating ? 'Generating...' : (st && st.status === 'ready' && st.stale ? 'Regenerate Final' : 'Final Report');
+
+      errEl.textContent = (st && st.status === 'error' && st.error) ? st.error : '';
+
+      if (st && st.status === 'ready' && st.has_tex) {
+        dlEl.innerHTML = `<div class="report-actions"><button class="report-btn report-btn-primary" id="final-report-pdf-btn" onclick="downloadFinalReport('pdf')">PDF</button><button class="report-btn" id="final-report-preview-btn" onclick="previewFinalReport()">Preview</button><button class="report-btn" id="final-report-tex-btn" onclick="downloadFinalReport('tex')">LaTeX (.tex)</button></div>`;
+      } else {
+        dlEl.innerHTML = '';
+      }
+    }
+
+    function refreshFinalReportStatus() {
+      fetch('/api/report/final/status').then(r => r.json()).then(renderFinalReportStatus).catch(() => {});
+    }
+
+    async function generateFinalReport() {
+      const errEl = document.getElementById('final-report-err');
+      const useLlmEl = document.getElementById('final-report-use-llm');
+      const includeLlm = useLlmEl ? Boolean(useLlmEl.checked) : true;
+      if (errEl) errEl.textContent = '';
+      try {
+        const r = await fetch('/api/report/final/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ include_llm: includeLlm }),
+        });
+        const data = await r.json();
+        if (!r.ok) {
+          if (errEl) errEl.textContent = data.error || `Request failed (${r.status})`;
+          return;
+        }
+        renderFinalReportStatus(data);
+      } catch (err) {
+        if (errEl) errEl.textContent = (err && err.message) ? err.message : 'Failed to trigger final report';
+      }
+    }
+
+    async function downloadFinalReport(fmt) {
+      const btn = document.getElementById(`final-report-${fmt}-btn`);
+      const errEl = document.getElementById('final-report-err');
+      const originalLabel = btn ? btn.textContent : '';
+      if (errEl) errEl.textContent = '';
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = fmt === 'pdf' ? 'Building PDF...' : 'Exporting...';
+      }
+      try {
+        const r = await fetch(`/api/report/final.${fmt}`);
+        if (!r.ok) {
+          let msg = r.statusText || `Request failed (${r.status})`;
+          try {
+            const data = await r.json();
+            if (data && data.error) {
+              msg = data.details ? `${data.error} (${String(data.details).slice(0, 180)})` : data.error;
+            }
+          } catch (_) {}
+          if (errEl) errEl.textContent = msg;
+          return;
+        }
+        const blob = await r.blob();
+        const filename = extractReportFilename(r.headers.get('Content-Disposition'), 'final', 0, fmt) || `maltrace_final_report.${fmt}`;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (err) {
+        if (errEl) errEl.textContent = (err && err.message) ? err.message : 'Failed to download final report';
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = originalLabel;
+        }
+      }
+    }
+
+    function previewFinalReport() {
+      window.open('/api/report/final.pdf?inline=1', '_blank', 'noopener');
+    }
+
     function renderSearchButton(b) {
       if (currentSearchMode !== 'manual') return '';
       if (b.status !== 'complete' && b.status !== 'error') return '';
@@ -1543,9 +1812,9 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
       activeBatchId = id; renderBatchList(); if (!stayOnTab) switchTab('detail');
       fetch(`/api/batch/${id}`).then(r => r.json()).then(b => {
         const idx = batches.findIndex(x => x.id === b.id);
-        if (idx >= 0) batches[idx].search = b.search;
+        if (idx >= 0) { batches[idx].search = b.search; batches[idx].classification = b.classification }
         let ev = b.events.slice(-50).map(e => `<div class="event-line" style="font-size:11px">${escapeHtml(e)}</div>`).join('');
-        detailContainer.innerHTML = `<div class="batch-detail-header"><div><h3>Batch #${b.id}</h3><div style="font-size:12px;color:var(--muted)">${b.event_count} events · Status: ${b.status} · Duration: ${b.duration || 0}s · Tokens: ${b.tokens || 0}</div></div><div id="batch-report-actions-${b.id}">${renderReportActions(b, 'batch')}</div></div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">EVENTS (last 50)</div><div class="events-box">${ev}</div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">ANALYSIS RESPONSE</div><div class="response-box" id="batch-response-${b.id}">${b.response ? escapeHtml(b.response) : '<span style="color:var(--muted)">Waiting for analysis...</span>'}</div><div id="batch-attack-wrap-${b.id}">${renderAttackBlock(b)}</div><div id="batch-search-wrap-${b.id}">${renderSearchBlock(b)}${renderSearchButton(b)}</div>`;
+        detailContainer.innerHTML = `<div class="batch-detail-header"><div><h3>Batch #${b.id}</h3><div style="font-size:12px;color:var(--muted)">${b.event_count} events · Status: ${b.status} · Duration: ${b.duration || 0}s · Tokens: ${b.tokens || 0}</div><div id="batch-classification-${b.id}">${renderClassificationBadges(b)}</div></div><div id="batch-report-actions-${b.id}">${renderReportActions(b, 'batch')}</div></div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">EVENTS (last 50)</div><div class="events-box">${ev}</div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">ANALYSIS RESPONSE</div><div class="response-box" id="batch-response-${b.id}">${b.response ? escapeHtml(b.response) : '<span style="color:var(--muted)">Waiting for analysis...</span>'}</div><div id="batch-attack-wrap-${b.id}">${renderAttackBlock(b)}</div><div id="batch-search-wrap-${b.id}">${renderSearchBlock(b)}${renderSearchButton(b)}</div>`;
       });
     }
 
@@ -1597,10 +1866,12 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
     });
     evtSource.addEventListener('analysis_done', e => {
       const d = JSON.parse(e.data); const idx = batches.findIndex(b => b.id === d.batch_id);
-      if (idx >= 0) { batches[idx].status = d.status; batches[idx].duration = d.duration; batches[idx].tokens = d.tokens; batches[idx].response = d.response; batches[idx].attack = d.attack } renderBatchList();
+      if (idx >= 0) { batches[idx].status = d.status; batches[idx].duration = d.duration; batches[idx].tokens = d.tokens; batches[idx].response = d.response; batches[idx].attack = d.attack; batches[idx].classification = d.classification } renderBatchList();
       if (activeBatchId === d.batch_id) {
         updateReportActions('batch', { id: d.batch_id, status: d.status });
         if (idx >= 0) {
+          const clsEl = document.getElementById(`batch-classification-${d.batch_id}`);
+          if (clsEl) clsEl.innerHTML = renderClassificationBadges(batches[idx]);
           const el = document.getElementById(`batch-response-${d.batch_id}`);
           if (el) el.textContent = d.response;
           const attackWrap = document.getElementById(`batch-attack-wrap-${d.batch_id}`);
@@ -1609,7 +1880,11 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
           if (wrap) wrap.innerHTML = renderSearchBlock(batches[idx]) + renderSearchButton(batches[idx]);
         }
       }
+      refreshFinalReportStatus();
     });
+    evtSource.addEventListener('final_report_start', e => { renderFinalReportStatus(JSON.parse(e.data)) });
+    evtSource.addEventListener('final_report_done', e => { renderFinalReportStatus(JSON.parse(e.data)) });
+    evtSource.addEventListener('final_report_error', e => { renderFinalReportStatus(JSON.parse(e.data)) });
     evtSource.addEventListener('analysis_start', e => {
       const d = JSON.parse(e.data);
       if (activeBatchId === d.batch_id) { updateReportActions('batch', { id: d.batch_id, status: 'analyzing' }); const el = document.getElementById(`batch-response-${d.batch_id}`); if (el) el.innerHTML = '<span style="color:var(--muted)">Analyzing...</span>'; const aw = document.getElementById(`batch-attack-wrap-${d.batch_id}`); if (aw) aw.innerHTML = '' }
@@ -1626,7 +1901,7 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
       if (!extBatches.length) { el.innerHTML = '<div class="empty-state" style="padding:24px"><span style="font-size:13px">No external analyses yet</span></div>'; return }
       el.innerHTML = extBatches.slice().reverse().map(b => {
         const searchIcon = (b.search_performed || (b.search && b.search.performed)) ? '<span title="External search performed" style="font-size:10px;margin-left:4px">🔍</span>' : '';
-        return `<div class="batch-item ${b.id === activeExtId ? 'active' : ''}" onclick="selectExternal(${b.id})"><div style="display:flex;align-items:center;justify-content:space-between"><div class="batch-id">${escapeHtml(b.label)}${searchIcon}</div>${severityDotClass(b.response)}</div><div class="batch-meta">${b.event_count} lines · ${timeAgo(b.timestamp)}</div><div class="batch-status ${extStatusClass(b.status)}">${extStatusIcon(b.status)} ${b.status}${b.duration ? ' · ' + b.duration + 's' : ''}</div></div>`
+        return `<div class="batch-item ${b.id === activeExtId ? 'active' : ''}" onclick="selectExternal(${b.id})"><div style="display:flex;align-items:center;justify-content:space-between"><div class="batch-id">${escapeHtml(b.label)}${searchIcon}</div>${severityDotClass(b)}</div><div class="batch-meta">${b.event_count} lines · ${timeAgo(b.timestamp)}</div><div class="batch-status ${extStatusClass(b.status)}">${extStatusIcon(b.status)} ${b.status}${b.duration ? ' · ' + b.duration + 's' : ''}</div></div>`
       }).join('');
     }
 
@@ -1648,10 +1923,10 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
       activeExtId = id; renderExtList();
       fetch(`/api/external/${id}`).then(r => r.json()).then(b => {
         const idx = extBatches.findIndex(x => x.id === b.id);
-        if (idx >= 0) { extBatches[idx].search = b.search; extBatches[idx].attack = b.attack }
+        if (idx >= 0) { extBatches[idx].search = b.search; extBatches[idx].attack = b.attack; extBatches[idx].classification = b.classification }
         const ev = b.events.slice(-50).map(e => `<div class="event-line" style="font-size:11px">${escapeHtml(e)}</div>`).join('');
         const trunc = b.event_count > b.analyzed_events ? ` · only the last ${b.analyzed_events} lines were analyzed` : '';
-        document.getElementById('ext-detail').innerHTML = `<div class="batch-detail-header"><div><h3>${escapeHtml(b.label)}</h3><div style="font-size:12px;color:var(--muted)">${b.event_count} lines${trunc} · Status: ${b.status} · Duration: ${b.duration || 0}s · Tokens: ${b.tokens || 0}</div></div><div id="ext-report-actions-${b.id}">${renderReportActions(b, 'external')}</div></div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">LOGS (last 50)</div><div class="events-box">${ev}</div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">ANALYSIS RESPONSE</div><div class="response-box" id="ext-response-${b.id}">${b.response ? escapeHtml(b.response) : '<span style="color:var(--muted)">Waiting for analysis...</span>'}</div><div id="ext-attack-wrap-${b.id}">${renderAttackBlock(b)}</div><div id="ext-search-wrap-${b.id}">${renderSearchBlock(b)}${renderExtSearchButton(b)}</div>`;
+        document.getElementById('ext-detail').innerHTML = `<div class="batch-detail-header"><div><h3>${escapeHtml(b.label)}</h3><div style="font-size:12px;color:var(--muted)">${b.event_count} lines${trunc} · Status: ${b.status} · Duration: ${b.duration || 0}s · Tokens: ${b.tokens || 0}</div><div id="ext-classification-${b.id}">${renderClassificationBadges(b)}</div></div><div id="ext-report-actions-${b.id}">${renderReportActions(b, 'external')}</div></div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">LOGS (last 50)</div><div class="events-box">${ev}</div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">ANALYSIS RESPONSE</div><div class="response-box" id="ext-response-${b.id}">${b.response ? escapeHtml(b.response) : '<span style="color:var(--muted)">Waiting for analysis...</span>'}</div><div id="ext-attack-wrap-${b.id}">${renderAttackBlock(b)}</div><div id="ext-search-wrap-${b.id}">${renderSearchBlock(b)}${renderExtSearchButton(b)}</div>`;
       });
     }
 
@@ -1719,11 +1994,13 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
     });
     evtSource.addEventListener('ext_analysis_done', e => {
       const d = JSON.parse(e.data);
-      const idx = extPatch(d.batch_id, { status: d.status, duration: d.duration, tokens: d.tokens, response: d.response, attack: d.attack });
+      const idx = extPatch(d.batch_id, { status: d.status, duration: d.duration, tokens: d.tokens, response: d.response, attack: d.attack, classification: d.classification });
       renderExtList();
       if (activeExtId === d.batch_id) {
         updateReportActions('external', { id: d.batch_id, status: d.status });
         if (idx >= 0) {
+          const clsEl = document.getElementById(`ext-classification-${d.batch_id}`);
+          if (clsEl) clsEl.innerHTML = renderClassificationBadges(extBatches[idx]);
           const el = document.getElementById(`ext-response-${d.batch_id}`);
           if (el) el.textContent = d.response;
           const attackWrap = document.getElementById(`ext-attack-wrap-${d.batch_id}`);
@@ -1871,6 +2148,7 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
       fetch('/api/batches').then(r => r.json()).then(l => {
         batches = l; renderBatchList();
         if (activeBatchId !== null) selectBatch(activeBatchId, true);
+        refreshFinalReportStatus();
       });
       fetch('/api/external').then(r => r.json()).then(l => {
         extBatches = l; renderExtList();
@@ -1901,6 +2179,7 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
         l.forEach(b => { for (let i = 0; i < b.event_count; i++) eventTimeline.push(b.timestamp) });
         drawTimeline();
       }
+      refreshFinalReportStatus();
     });
   </script>
 </body>

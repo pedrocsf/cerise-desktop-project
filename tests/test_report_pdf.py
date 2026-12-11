@@ -46,6 +46,7 @@ def _load_pipeline_web():
     stub = types.ModuleType("log_watcher")
     stub.RagRetriever = object
     stub.build_prompt_template = lambda attack_enabled=False: ""
+    stub.FINAL_REPORT_PROMPT_TEMPLATE = ""
     stub.format_rag_block = lambda retrieval: ""
     stub.build_process_tree_block = lambda events: ""
     stub.format_incident_block = lambda records: ""
@@ -298,6 +299,9 @@ class VerdictAndPreparationTests(unittest.TestCase):
         self.assertFalse(data["external"])
         self.assertEqual(data["verdict"], "THREAT")
         self.assertEqual(data["severity"], 5)
+        self.assertEqual(data["severity_label"], "Critical")
+        self.assertEqual(data["confidence"], "MEDIUM")
+        self.assertTrue(data["classification_adjustments"])
         self.assertEqual(data["llm_provider"], "claude")
         self.assertEqual(data["llm_model"], "claude-haiku-4-5")
         self.assertEqual(data["created_at"], "2025-10-09T08:53:20Z")
@@ -405,11 +409,30 @@ class LatexRenderAndCompileTests(unittest.TestCase):
         self.assertIn("Silent sensors (missing heartbeat in batch):", tex)
         self.assertIn("Dead sensors (process exited):", tex)
         self.assertIn("HyDE Retrieval Degraded", tex)
+        self.assertIn("Deterministic Classification Adjustments", tex)
+        self.assertIn("5 / 5 (Critical)", tex)
+        self.assertIn("Confidence:", tex)
         self.assertIn("Factual Consistency Warnings (Unverified Claims)", tex)
         self.assertIn(r"\textbackslash{}input\{/etc/passwd\}", tex)
         self.assertIn(r"\textbackslash{}write18\{echo pwned\}", tex)
         self.assertNotIn(r"\input{/etc/passwd}", tex)
         self.assertNotIn(r"\write18{", tex)
+
+    def test_render_analysis_latex_includes_vector_maltrace_logo(self):
+        data = prepare_batch_report_data(_make_full_threat_batch(), external=False)
+        tex = render_analysis_latex(data)
+        preamble, _, body = tex.partition(r"\begin{document}")
+
+        self.assertIn(r"\usepackage{tikz}", preamble)
+        self.assertIn("maltraceAccent", preamble)
+        self.assertIn(r"\newcommand{\maltracelogo}", preamble)
+        self.assertIn(r"\maltracelogo{", preamble)
+        self.assertTrue(
+            any(r"\fancyhead[L]" in line and r"\maltracelogo{" in line for line in preamble.splitlines())
+        )
+        main_header = body.split(r"\reportsection{1. Executive Summary}", 1)[0]
+        self.assertIn(r"\maltracelogo{", main_header)
+        self.assertGreaterEqual(tex.count(r"\maltracelogo{"), 2)
 
     @unittest.skipUnless(PDFLATEX_AVAILABLE, "pdflatex not installed")
     def test_compile_full_threat_batch_with_adversarial_payloads(self):
@@ -618,6 +641,34 @@ class PipelineReportEndpointTests(unittest.TestCase):
 
         status_400_ext, _, _ = self._http_get("/api/external/notanid/report.tex")
         self.assertEqual(status_400_ext, 400)
+
+    def test_demo_batch_10_ransomware_rex_report_correlates_dns_and_builds_pdf(self):
+        status, headers, body = self._http_get("/api/batch/10/report.tex")
+        self.assertEqual(status, 200)
+        self.assertIn("application/x-tex", self._header(headers, "Content-Type"))
+        tex = body.decode("utf-8")
+        self.assertIn("WTEpZSFwgb", tex)
+        self.assertIn("ipinfo.io", tex)
+        self.assertIn("ipv4.icanhazip.com", tex)
+        self.assertIn("www.trackip.net", tex)
+        self.assertIn("pid=2074", tex)
+        self.assertIn("4 / 5 (High)", tex)
+        self.assertIn("HIGH", tex)
+
+        _, _, batch_list_body = self._http_get("/api/batches")
+        batch_list = json.loads(batch_list_body.decode("utf-8"))
+        batch10 = next(item for item in batch_list if item["id"] == 10)
+        self.assertEqual(batch10["classification"]["verdict"], "THREAT")
+        self.assertEqual(batch10["classification"]["severity"], 4)
+        self.assertEqual(batch10["classification"]["severity_label"], "High")
+        self.assertEqual(batch10["classification"]["confidence"], "HIGH")
+
+        if shutil.which("pdflatex"):
+            pdf_status, pdf_headers, pdf_body = self._http_get("/api/batch/10/report.pdf")
+            self.assertEqual(pdf_status, 200)
+            self.assertEqual(self._header(pdf_headers, "Content-Type"), "application/pdf")
+            self.assertTrue(pdf_body.startswith(b"%PDF-"))
+            self.assertGreater(len(pdf_body), 1000)
 
     def test_report_cache_is_not_exposed_in_batch_json_or_export_zip(self):
         tex_status, _, _ = self._http_get("/api/batch/1/report.tex")

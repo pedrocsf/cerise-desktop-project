@@ -28,9 +28,12 @@ from log_watcher import (
     RagRetriever,
     build_process_tree_block,
     build_prompt_template,
+    format_apk_context_block,
     format_incident_block,
     format_rag_block,
 )
+from android_sandbox.domain.entities import PLATFORM_ANDROID, PLATFORM_LINUX, VALID_PLATFORMS
+from android_sandbox.presentation.controllers.android_api_controller import AndroidApiController
 from batch_classification import (
     ClassificationContext,
     VERDICT_SAFE,
@@ -253,6 +256,8 @@ class PipelineState:
         self.vm_config = {"ram_mb": 8192, "cpus": 6, "detonation": True,
                           "restore_snapshot": "", "module_lockdown": False}
         self.vm_module_lockdown_active = False
+        self.target_platform = PLATFORM_LINUX
+        self.detonation_t0 = None
         self.attack_config = {"enabled": False}
         self.search_config = {
             "mode": "disabled",
@@ -315,11 +320,53 @@ class PipelineState:
                     "active": self.vm_module_lockdown_active,
                 },
                 "vm_last_restore": self.vm_last_restore,
+                "platform": self.target_platform,
+                "detonation_t0": self.detonation_t0,
+                "android": android_controller.get_status_summary(),
                 "demo_mode": DEMO_MODE,
                 "ttyd_enabled": TTYD_ENABLED,
                 "ttyd_url": f"http://{TTYD_HOST}:{TTYD_PORT}/" if TTYD_ENABLED else "",
             }
 
+
+def ingest_android_telemetry_event(tag, display_line):
+    if not display_line:
+        return
+    if ":" in tag:
+        effective_source = tag.split(":", 1)[0]
+    else:
+        effective_source = "network" if _is_network_event(display_line) else "ebpf"
+    now = time.time()
+    with state.lock:
+        state.total_events += 1
+        state.last_event_time = now
+        state.current_batch.append(f"[{tag}] {display_line}")
+        state.events.append({
+            "id": state.total_events,
+            "timestamp": now,
+            "port": tag,
+            "source": effective_source,
+            "data": display_line,
+        })
+        state.events_per_port[tag] = state.events_per_port.get(tag, 0) + 1
+        if effective_source == "network":
+            state.network_count += 1
+        else:
+            state.ebpf_count += 1
+        ev_id = state.total_events
+    broadcast_sse("event", {
+        "id": ev_id,
+        "timestamp": now,
+        "port": tag,
+        "source": effective_source,
+        "data": display_line[:500],
+    })
+
+
+android_controller = AndroidApiController(
+    state_dir=os.path.dirname(os.path.abspath(__file__)),
+    on_telemetry_event=ingest_android_telemetry_event,
+)
 
 state = PipelineState()
 external_channel = types.SimpleNamespace(analysis_busy=False, analysis_tokens=0, analysis_start_time=0)
@@ -655,7 +702,7 @@ def vm_metrics_thread():
         if DEMO_MODE or not state.vm_running:
             prev_ticks = None
             continue
-        pid = read_qemu_pid()
+        pid = android_controller.get_pid() if state.target_platform == PLATFORM_ANDROID else read_qemu_pid()
         sample = sample_qemu_proc(pid) if pid else None
         if sample is None:
             prev_ticks = None
@@ -681,10 +728,26 @@ def vm_start_worker():
         state.vm_busy = True
         state.vm_paused = False
         state.vm_last_error = ""
+        platform = state.target_platform
         restore_tag = state.vm_config["restore_snapshot"]
         module_lockdown_used = state.vm_config["module_lockdown"]
+        state.detonation_t0 = None
         clear_run_memory_locked()
-    broadcast_sse("vm_status", {"vm_running": False, "vm_busy": True})
+    broadcast_sse("vm_status", {"vm_running": False, "vm_busy": True, "platform": platform})
+
+    if platform == PLATFORM_ANDROID:
+        ok, output = android_controller.start_sandbox()
+        with state.lock:
+            state.vm_busy = False
+            if ok:
+                state.vm_running = True
+                state.host_running = True
+                state.supervisor_running_count = 1
+            else:
+                state.vm_last_error = output
+        print(f"[pipeline_web] Android AVD start {'succeeded' if ok else 'failed: ' + output}")
+        broadcast_sse("vm_status", {"vm_running": state.vm_running, "vm_busy": False, "platform": platform})
+        return
 
     if restore_tag:
         restored, restore_output = run_qemu_img_snapshot(["-a", restore_tag])
@@ -724,10 +787,17 @@ def vm_stop_worker():
         if not state.vm_running or state.vm_busy:
             return
         state.vm_busy = True
-    broadcast_sse("vm_status", {"vm_running": True, "vm_busy": True})
+        platform = state.target_platform
+    broadcast_sse("vm_status", {"vm_running": True, "vm_busy": True, "platform": platform})
 
-    stop_listeners()
-    ok, output = run_vm_controller("stop")
+    if platform == PLATFORM_ANDROID:
+        ok, output = android_controller.stop_sandbox()
+        with state.lock:
+            state.host_running = False
+            state.supervisor_running_count = 0
+    else:
+        stop_listeners()
+        ok, output = run_vm_controller("stop")
 
     with state.lock:
         state.vm_running = False
@@ -1105,9 +1175,13 @@ def batch_timer_thread():
             if not state.current_batch:
                 continue
             state.batch_counter += 1
+            now_ts = time.time()
+            platform = state.target_platform
             batch = {
                 "id": state.batch_counter,
-                "timestamp": time.time(),
+                "timestamp": now_ts,
+                "platform": platform,
+                "post_t0": bool(state.detonation_t0 is not None and now_ts >= state.detonation_t0),
                 "events": list(state.current_batch),
                 "event_count": len(state.current_batch),
                 "response": "",
@@ -1115,12 +1189,16 @@ def batch_timer_thread():
                 "tokens": 0,
                 "duration": 0,
             }
+            if platform == PLATFORM_ANDROID:
+                batch["android_context"] = android_controller.build_batch_context()
             state.batches.append(batch)
             state.current_batch = []
 
         broadcast_sse("batch_created", {
             "id": batch["id"],
             "timestamp": batch["timestamp"],
+            "platform": batch["platform"],
+            "post_t0": batch["post_t0"],
             "event_count": batch["event_count"],
             "status": "queued"
         })
@@ -1461,7 +1539,11 @@ def digest_accepts_expected_sensors():
     return "expected_sensors" in inspect.signature(build_digest).parameters
 
 
-def build_main_digest(events):
+def digest_accepts_platform():
+    return "platform" in inspect.signature(build_digest).parameters
+
+
+def build_main_digest(events, platform=PLATFORM_LINUX):
     baseline_profile = current_baseline_profile()
     if not digest_accepts_monitor_pids():
         return build_digest(events, baseline=baseline_profile)
@@ -1470,6 +1552,14 @@ def build_main_digest(events):
         expected_sensors = frozenset(state.heartbeat_sensors)
     if not digest_accepts_expected_sensors():
         return build_digest(events, baseline=baseline_profile, known_monitor_pids=known_monitor_pids)
+    if digest_accepts_platform():
+        return build_digest(
+            events,
+            baseline=baseline_profile,
+            known_monitor_pids=known_monitor_pids,
+            expected_sensors=expected_sensors,
+            platform=platform,
+        )
     return build_digest(
         events, baseline=baseline_profile, known_monitor_pids=known_monitor_pids, expected_sensors=expected_sensors,
     )
@@ -1540,11 +1630,12 @@ def run_analysis(batch, force_manual_search=False, external=False):
     sse = (lambda name, data: broadcast_sse("ext_" + name, data)) if external else broadcast_sse
     with state.lock:
         batch.pop(REPORT_CACHE_KEY, None)
+        platform = batch.get("platform") or (PLATFORM_LINUX if external else state.target_platform)
     try:
         if external:
-            digest = build_digest(batch["events"], baseline=None)
+            digest = build_digest(batch["events"], baseline=None, platform=platform) if digest_accepts_platform() else build_digest(batch["events"], baseline=None)
         else:
-            digest = build_main_digest(batch["events"])
+            digest = build_main_digest(batch["events"], platform=platform)
             accumulate_monitor_pids(digest.stats)
             accumulate_heartbeat_sensors(digest.stats)
     except Exception as error:
@@ -1552,7 +1643,9 @@ def run_analysis(batch, force_manual_search=False, external=False):
         raise
     analysis_text = build_analysis_text(batch["events"], digest, external)
     evidence_text = unique_lines_text(batch["events"])
-    factual_sources = digest.text + "\n" + evidence_text
+    apk_profile = (batch.get("android_context") or {}).get("apk_profile") if platform == PLATFORM_ANDROID else None
+    apk_context = format_apk_context_block(apk_profile) if platform == PLATFORM_ANDROID else ""
+    factual_sources = digest.text + "\n" + evidence_text + ("\n" + apk_context if apk_context else "")
     process_tree = build_process_tree_block(batch["events"][-PROCESS_TREE_EVENTS:])
 
     with state.lock:
@@ -1560,6 +1653,7 @@ def run_analysis(batch, force_manual_search=False, external=False):
         chan.analysis_tokens = 0
         chan.analysis_start_time = time.time()
         batch["status"] = "analyzing"
+        batch["platform"] = platform
         batch["digest_text"] = digest.text
         batch["digest_stats"] = digest.stats
         batch["llm_provider"] = state.llm_config.get("provider", "")
@@ -1570,7 +1664,7 @@ def run_analysis(batch, force_manual_search=False, external=False):
 
     rag_ready.wait()
     if rag_retriever is not None:
-        retrieval = rag_retriever.retrieve_context(analysis_text)
+        retrieval = rag_retriever.retrieve_context(analysis_text, platform=platform)
     else:
         retrieval = {
             "context": "RAG context is unavailable due to an initialization error.",
@@ -1604,14 +1698,15 @@ def run_analysis(batch, force_manual_search=False, external=False):
         if force_manual_search:
             search_result = enrich_manual(evidence_text, reputation_providers)
         else:
-            search_result = enrich_automatic(evidence_text, reputation_providers)
+            search_result = enrich_automatic(evidence_text, reputation_providers, platform=platform)
 
     with state.lock:
         batch["search"] = search_result
     sse("search_context", {"batch_id": batch["id"], "search": search_result})
 
-    prompt = build_prompt_template(attack_enabled).format(
+    prompt = build_prompt_template(attack_enabled, platform=platform).format(
         rag_context=format_rag_block(retrieval),
+        apk_context=apk_context,
         process_tree=process_tree,
         search_context=format_search_block(search_result),
         log_content=analysis_text,
@@ -1660,7 +1755,7 @@ def run_analysis(batch, force_manual_search=False, external=False):
                 batch["response"] = text
                 batch["status"] = "complete"
                 batch["factual_warnings"] = warnings
-                batch["attack"] = map_attack(text) if attack_enabled else None
+                batch["attack"] = map_attack(text, platform=platform) if attack_enabled else None
                 batch["classification"] = classification
             else:
                 batch["response"] = f"Error: {error}"
@@ -1718,7 +1813,16 @@ def run_chat(message):
             "tokens": state.chat_tokens
         })
 
-    send_to_llm(message, on_token, on_done)
+    prompt_message = message
+    with state.lock:
+        active_platform = state.target_platform
+    if active_platform == PLATFORM_ANDROID:
+        apk_profile = android_controller.get_active_apk_dict()
+        apk_block = format_apk_context_block(apk_profile)
+        if apk_block:
+            prompt_message = f"{apk_block}\nAnalyst question:\n{message}"
+
+    send_to_llm(prompt_message, on_token, on_done)
 
 
 class DashboardHandler(http.server.BaseHTTPRequestHandler):
@@ -1749,6 +1853,8 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
                 batch_list = [{
                     "id": b["id"],
                     "timestamp": b["timestamp"],
+                    "platform": b.get("platform", PLATFORM_LINUX),
+                    "post_t0": bool(b.get("post_t0", False)),
                     "event_count": b["event_count"],
                     "status": b["status"],
                     "duration": b.get("duration", 0),
@@ -1832,6 +1938,37 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
             self.send_json(cfg)
         elif self.path == "/api/vm/snapshots":
             self.handle_list_snapshots()
+        elif path_only == "/api/platform":
+            with state.lock:
+                self.send_json({
+                    "platform": state.target_platform,
+                    "available": list(VALID_PLATFORMS),
+                    "vm_running": state.vm_running,
+                    "vm_busy": state.vm_busy,
+                })
+        elif path_only == "/api/android/avds":
+            code, payload = android_controller.handle_list_avds()
+            self.send_json(payload, code)
+        elif path_only == "/api/android/capabilities":
+            code, payload = android_controller.handle_check_capabilities()
+            self.send_json(payload, code)
+        elif path_only == "/api/android/config":
+            code, payload = android_controller.handle_get_config()
+            self.send_json(payload, code)
+        elif path_only in ("/api/android/screen.png", "/api/android/screenshot.png"):
+            force = path_only.endswith("screenshot.png")
+            code, png_bytes, err = android_controller.handle_screen_png(force=force)
+            if code != 200:
+                self.send_json({"error": err}, code)
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Cache-Control", "no-store")
+                if force:
+                    self.send_header("Content-Disposition", 'attachment; filename="android_screenshot.png"')
+                self.send_header("Content-Length", str(len(png_bytes)))
+                self.end_headers()
+                self.wfile.write(png_bytes)
         elif self.path == "/api/attack/config":
             with state.lock:
                 cfg = dict(state.attack_config)
@@ -1863,12 +2000,19 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(content_len))
 
     def handle_list_snapshots(self):
+        with state.lock:
+            platform = state.target_platform
+            running = state.vm_running
+        if platform == PLATFORM_ANDROID:
+            code, payload = android_controller.handle_list_snapshots()
+            payload["vm_running"] = running
+            payload["platform"] = PLATFORM_ANDROID
+            self.send_json(payload, code)
+            return
         snapshots, error = list_snapshots()
         if snapshots is None:
             self.send_json({"error": error}, 500)
             return
-        with state.lock:
-            running = state.vm_running
         self.send_json({"disk": VM_QCOW2_PATH, "snapshots": snapshots, "vm_running": running})
 
     def snapshot_guard(self, tag, must_exist):
@@ -1900,12 +2044,24 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
         tag = self.read_snapshot_tag()
         if tag is None:
             return
+        with state.lock:
+            platform = state.target_platform
+        if platform == PLATFORM_ANDROID:
+            code, payload = android_controller.handle_create_snapshot(tag)
+            self.send_json(payload, code)
+            return
         if self.snapshot_guard(tag, must_exist=False):
             self.run_snapshot_action("-c", tag, "created")
 
     def handle_restore_snapshot(self):
         tag = self.read_snapshot_tag()
         if tag is None:
+            return
+        with state.lock:
+            platform = state.target_platform
+        if platform == PLATFORM_ANDROID:
+            code, payload = android_controller.handle_restore_snapshot(tag)
+            self.send_json(payload, code)
             return
         if self.snapshot_guard(tag, must_exist=True):
             self.run_snapshot_action("-a", tag, "restored")
@@ -1922,14 +2078,17 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
 
     def handle_pause_resume(self, pause):
         with state.lock:
-            running, paused = state.vm_running, state.vm_paused
+            running, paused, platform = state.vm_running, state.vm_paused, state.target_platform
         if pause and (not running or paused):
             self.send_json({"error": "VM not running or already paused"}, 409)
             return
         if not pause and not paused:
             self.send_json({"error": "VM is not paused"}, 409)
             return
-        ok, error = qmp_command("stop" if pause else "cont")
+        if platform == PLATFORM_ANDROID:
+            ok, error = android_controller.pause_sandbox() if pause else android_controller.resume_sandbox()
+        else:
+            ok, error = qmp_command("stop" if pause else "cont")
         if not ok:
             self.send_json({"error": error}, 500)
             return
@@ -1943,6 +2102,12 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
             tag = urllib.parse.unquote(self.path[len("/api/vm/snapshots/"):])
             if not SNAPSHOT_TAG_PATTERN.match(tag):
                 self.send_json({"error": "invalid tag"}, 400)
+                return
+            with state.lock:
+                platform = state.target_platform
+            if platform == PLATFORM_ANDROID:
+                code, payload = android_controller.handle_delete_snapshot(tag)
+                self.send_json(payload, code)
             elif self.snapshot_guard(tag, must_exist=True):
                 self.run_snapshot_action("-d", tag, "deleted")
         elif self.path == "/api/baseline":
@@ -2006,6 +2171,81 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
                   f"effort={current_effort or 'default'}", flush=True)
             broadcast_sse("llm_config", {"provider": provider, "model": model, "effort": current_effort})
             self.send_json({"status": "ok", "provider": provider, "model": model, "effort": current_effort})
+        elif self.path == "/api/platform":
+            try:
+                data = self._read_json_body()
+            except Exception:
+                self.send_json({"error": "Invalid JSON"}, 400)
+                return
+            platform = str(data.get("platform") or "").strip().lower()
+            clear_batches = bool(data.get("clear_batches", False))
+            if platform not in VALID_PLATFORMS:
+                self.send_json({"error": "platform must be 'linux' or 'android'"}, 400)
+                return
+            with state.lock:
+                if state.vm_running or state.vm_busy:
+                    self.send_json({"error": "Stop the running sandbox before switching platform"}, 409)
+                    return
+                changed = state.target_platform != platform
+                state.target_platform = platform
+                if changed:
+                    state.detonation_t0 = None
+                    state.baseline = {"profile": None, "batch_ids": []}
+                    clear_run_memory_locked()
+                    if clear_batches:
+                        state.batches = []
+                        state.batch_counter = 0
+                        state.current_batch = []
+                        state.events = []
+                        state.events_per_port = {}
+                        state.total_events = 0
+                        state.ebpf_count = 0
+                        state.network_count = 0
+            broadcast_sse("platform_changed", {"platform": platform, "cleared": clear_batches})
+            self.send_json({"status": "ok", "platform": platform})
+        elif self.path == "/api/android/config":
+            try:
+                data = self._read_json_body()
+            except Exception:
+                self.send_json({"error": "Invalid JSON"}, 400)
+                return
+            code, payload = android_controller.handle_update_config(data)
+            self.send_json(payload, code)
+        elif self.path == "/api/android/apk/inspect":
+            filename = (self.headers.get("X-Filename") or "").strip()
+            length = int(self.headers.get("Content-Length") or 0)
+            content = self.rfile.read(length) if length > 0 else b""
+            code, payload = android_controller.handle_inspect_apk_upload(filename, content)
+            if code == 200:
+                broadcast_sse("android_apk", payload["apk"])
+            self.send_json(payload, code)
+        elif self.path == "/api/android/apk/detonate":
+            try:
+                data = self._read_optional_json_body()
+            except Exception:
+                self.send_json({"error": "Invalid JSON"}, 400)
+                return
+            code, payload = android_controller.handle_detonate_apk(data)
+            if code == 200:
+                t0_ts = payload["detonation"]["t0_timestamp"]
+                with state.lock:
+                    state.detonation_t0 = t0_ts
+                broadcast_sse("detonation_t0", {"t0": t0_ts, "detonation": payload["detonation"]})
+            self.send_json(payload, code)
+        elif self.path == "/api/android/input":
+            try:
+                data = self._read_json_body()
+            except Exception:
+                self.send_json({"error": "Invalid JSON"}, 400)
+                return
+            code, payload = android_controller.handle_input(data)
+            self.send_json(payload, code)
+        elif self.path == "/api/detonation/mark-t0":
+            t0_ts = time.time()
+            with state.lock:
+                state.detonation_t0 = t0_ts
+            broadcast_sse("detonation_t0", {"t0": t0_ts})
+            self.send_json({"status": "ok", "detonation_t0": t0_ts})
         elif self.path == "/api/vm/start":
             with state.lock:
                 busy, running = state.vm_busy, state.vm_running

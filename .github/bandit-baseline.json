@@ -1,6 +1,26 @@
 {
   "results": [
     {
+      "code": "27         raise ValueError(\"source must be a local path or HTTP(S) URL\")\n28     with urllib.request.urlopen(source, timeout=120) as resp:\n29         return json.loads(resp.read().decode(\"utf-8\"))\n",
+      "col_offset": 9,
+      "end_col_offset": 52,
+      "filename": "./scripts/build_mobile_attack_index.py",
+      "issue_confidence": "HIGH",
+      "issue_cwe": {
+        "id": 22,
+        "link": "https://cwe.mitre.org/data/definitions/22.html"
+      },
+      "issue_severity": "MEDIUM",
+      "issue_text": "Audit url open for permitted schemes. Allowing use of file:/ or custom schemes is often unexpected.",
+      "line_number": 28,
+      "line_range": [
+        28
+      ],
+      "more_info": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b310-urllib-urlopen",
+      "test_id": "B310",
+      "test_name": "blacklist"
+    },
+    {
       "code": "94             (r\"kworker\", 1.0),\n95             (r\"/tmp/\\.cache\", 1.0),\n96             (r\"bpf.{0,15}(cmd=5|prog_load)\", 1.0),\n",
       "col_offset": 13,
       "end_col_offset": 28,

@@ -195,14 +195,20 @@ _BENIGN_DOMAIN_SUFFIXES = (
     "cloudflare.com", "microsoft.com", "mozilla.org",
 )
 
+_ANDROID_BENIGN_DOMAIN_SUFFIXES = (
+    "android.com", "gvt1.com", "gvt2.com", "ggpht.com", "1e100.net",
+    "googleusercontent.com", "googlevideo.com", "g.co",
+)
 
-def is_known_benign(kind, value):
+
+def is_known_benign(kind, value, platform="linux"):
     if kind == "ip":
         addr = ipaddress.ip_address(value)
         return any(addr in net for net in _BENIGN_IP_NETWORKS)
     if kind == "domain":
         v = value.lower()
-        return any(v == d or v.endswith("." + d) for d in _BENIGN_DOMAIN_SUFFIXES)
+        suffixes = _BENIGN_DOMAIN_SUFFIXES + (_ANDROID_BENIGN_DOMAIN_SUFFIXES if platform == "android" else ())
+        return any(v == d or v.endswith("." + d) for d in suffixes)
     return False
 
 
@@ -210,10 +216,10 @@ def _flat_candidates(candidates):
     return [(kind, value) for kind, values in candidates.items() for value in values]
 
 
-def select_automatic_terms(candidates):
+def select_automatic_terms(candidates, platform="linux"):
     return [
         value for kind, value in _flat_candidates(candidates)
-        if not is_known_benign(kind, value)
+        if not is_known_benign(kind, value, platform=platform)
     ][:MAX_AUTO_SEARCH_TERMS]
 
 
@@ -270,9 +276,13 @@ def _enrich(batch_data, reputation_providers, select_fn, empty_note):
     return {"performed": True, "terms": terms, "sources": sources, "note": None}
 
 
-def enrich_automatic(batch_data, reputation_providers=None):
-    return _enrich(batch_data, reputation_providers, select_automatic_terms,
-                   "All indicators in this batch belong to known benign infrastructure.")
+def enrich_automatic(batch_data, reputation_providers=None, platform="linux"):
+    return _enrich(
+        batch_data,
+        reputation_providers,
+        lambda c: select_automatic_terms(c, platform=platform),
+        "All indicators in this batch belong to known benign infrastructure.",
+    )
 
 
 def enrich_manual(batch_data, reputation_providers=None):

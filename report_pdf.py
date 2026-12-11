@@ -276,6 +276,7 @@ def _normalize_attack(raw_attack: Any) -> Dict[str, Any]:
     replaced = _normalize_replaced_attack(attack.get("replaced"), techniques)
     return {
         "version": str(attack.get("version") or "").strip(),
+        "domain": str(attack.get("domain") or "").strip(),
         "techniques": techniques,
         "dropped": dropped,
         "rejected": dropped,
@@ -353,13 +354,13 @@ def _normalize_digest_stats(raw_stats: Any) -> Dict[str, Any]:
     }
 
 
-def _resolve_digest(batch: Dict[str, Any], events: List[str]) -> Tuple[str, Dict[str, Any]]:
+def _resolve_digest(batch: Dict[str, Any], events: List[str], platform: str = "linux") -> Tuple[str, Dict[str, Any]]:
     raw_digest_text = batch.get("digest_text")
     raw_digest_stats = batch.get("digest_stats")
     digest_text = str(raw_digest_text) if isinstance(raw_digest_text, str) and raw_digest_text.strip() else ""
     if not digest_text and events:
         try:
-            computed = batch_digest.build_digest(events)
+            computed = batch_digest.build_digest(events, platform=platform)
             digest_text = computed.text
             if not isinstance(raw_digest_stats, dict) or not raw_digest_stats:
                 raw_digest_stats = computed.stats
@@ -436,7 +437,10 @@ def prepare_batch_report_data(
     rag = _normalize_rag(source.get("rag"))
     attack = _normalize_attack(source.get("attack"))
     search = _normalize_search(source.get("search"))
-    digest_text, digest_stats = _resolve_digest(source, events)
+    platform = str(source.get("platform") or "linux").strip().lower()
+    raw_android = source.get("android_context")
+    android_context = raw_android if isinstance(raw_android, dict) else None
+    digest_text, digest_stats = _resolve_digest(source, events, platform=platform)
     classification = _resolve_classification(
         source,
         response,
@@ -474,6 +478,8 @@ def prepare_batch_report_data(
         "id": batch_id,
         "label": label,
         "external": bool(external),
+        "platform": platform,
+        "android_context": android_context,
         "status": _first_non_empty(source.get("status"), default=DEFAULT_UNKNOWN),
         "created_at": created_at,
         "generated_at": generated_at,
@@ -751,13 +757,15 @@ def _render_section_executive_summary(report_data: Dict[str, Any]) -> str:
     sev_color = _severity_color(verdict, severity)
     conf_color = _confidence_color(confidence)
     severity_text = format_severity_display(severity)
-    analysis_kind = "External Log Upload" if report_data["external"] else "Live Telemetry Batch"
+    is_android = report_data.get("platform") == "android"
+    banner_title = "Android Security Analysis Report" if is_android else "Security Analysis Report"
+    analysis_kind = "External Log Upload" if report_data["external"] else ("Android Dynamic Telemetry Batch" if is_android else "Live Telemetry Batch")
     llm_label = f"{report_data['llm_provider']} / {report_data['llm_model']}"
     duration_text = f"{report_data['duration']} s"
 
     lines = [
         *_render_document_banner(
-            "Security Analysis Report",
+            banner_title,
             f"{report_data['label']} -- {analysis_kind}",
         ),
         r"\reportsection{1. Executive Summary}",
@@ -771,6 +779,29 @@ def _render_section_executive_summary(report_data: Dict[str, Any]) -> str:
         r"\end{tabularx}",
         r"\end{tcolorbox}",
     ]
+    android_ctx = report_data.get("android_context")
+    if is_android and isinstance(android_ctx, dict):
+        apk = android_ctx.get("apk_profile") if isinstance(android_ctx.get("apk_profile"), dict) else {}
+        gates = android_ctx.get("gates") if isinstance(android_ctx.get("gates"), dict) else {}
+        pkg_name = _first_non_empty(apk.get("package_name"), default="N/A")
+        sha256 = _first_non_empty(apk.get("sha256"), default="N/A")
+        avd_name = _first_non_empty(android_ctx.get("avd_name"), default="N/A")
+        net_policy = _first_non_empty(android_ctx.get("network_policy"), default="isolated")
+        hooks_state = "Enabled (Opt-In)" if android_ctx.get("frida_hooks_enabled") else "Disabled (Stealth)"
+        iso_label = "PASSED" if gates.get("isolation_passed") else "UNVERIFIED"
+        perms = ", ".join(apk.get("dangerous_permissions") or []) or "None"
+        lines.extend([
+            r"\vspace{0.4em}",
+            r"\begin{tcolorbox}[colback=maltraceBg,colframe=maltraceBorder,boxrule=0.6pt,leftrule=3pt,arc=2pt,left=10pt,right=10pt,top=6pt,bottom=6pt]",
+            r"\noindent\textbf{Android Target APK \& Detonation Gates}\par\vspace{0.3em}",
+            r"\begin{tabularx}{\linewidth}{@{}l X l X@{}}",
+            rf"\textbf{{Package:}} & {_escape_latex_safe_brackets(_break_long_tokens(pkg_name, 36))} & \textbf{{AVD / Net:}} & {_escape_latex_safe_brackets(avd_name)} / {escape_latex(net_policy)} \\[2pt]",
+            rf"\textbf{{Isolation:}} & {escape_latex(iso_label)} & \textbf{{API Hooks:}} & {escape_latex(hooks_state)} \\[2pt]",
+            rf"\textbf{{APK SHA-256:}} & \multicolumn{{3}}{{p{{11.5cm}}}}{{\ttfamily\scriptsize {_escape_latex_safe_brackets(_break_long_tokens(sha256, 64))}}} \\[2pt]",
+            rf"\textbf{{Dangerous Perms:}} & \multicolumn{{3}}{{p{{11.5cm}}}}{{\footnotesize {_escape_latex_safe_brackets(_truncate_text(perms, 240))}}} \\",
+            r"\end{tabularx}",
+            r"\end{tcolorbox}",
+        ])
     if adjustments:
         lines.append(
             _render_alert_box(
@@ -858,8 +889,9 @@ def _render_section_rag_and_attack(report_data: Dict[str, Any]) -> str:
         )
 
     techniques = attack["techniques"]
+    domain_prefix = f" {attack['domain']}" if attack.get("domain") else (" Mobile (Android)" if report_data.get("platform") == "android" else "")
     version_suffix = f" (v{attack['version']})" if attack["version"] else ""
-    lines.append(rf"\vspace{{0.6em}}\noindent\textbf{{MITRE ATT\&CK Techniques{escape_latex(version_suffix)}}}\par\vspace{{0.25em}}")
+    lines.append(rf"\vspace{{0.6em}}\noindent\textbf{{MITRE ATT\&CK{escape_latex(domain_prefix)} Techniques{escape_latex(version_suffix)}}}\par\vspace{{0.25em}}")
 
     if techniques:
         lines.extend([

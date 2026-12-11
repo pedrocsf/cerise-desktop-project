@@ -45,9 +45,10 @@ def _load_pipeline_web():
     previous_log_watcher = sys.modules.get("log_watcher", sentinel)
     stub = types.ModuleType("log_watcher")
     stub.RagRetriever = object
-    stub.build_prompt_template = lambda attack_enabled=False: ""
+    stub.build_prompt_template = lambda attack_enabled=False, platform="linux": ""
     stub.FINAL_REPORT_PROMPT_TEMPLATE = ""
     stub.format_rag_block = lambda retrieval: ""
+    stub.format_apk_context_block = lambda apk_profile: ""
     stub.build_process_tree_block = lambda events: ""
     stub.format_incident_block = lambda records: ""
     sys.modules["log_watcher"] = stub

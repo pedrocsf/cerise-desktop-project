@@ -747,6 +747,170 @@
       border-color: var(--muted)
     }
 
+    .platform-switch {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      margin-left: 14px;
+      padding: 2px;
+      border-radius: var(--pill);
+      border: 1px solid var(--border);
+      background: rgba(15, 10, 12, 0.55);
+    }
+    .platform-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 11px;
+      border-radius: var(--pill);
+      cursor: pointer;
+      transition: all .15s;
+    }
+    .platform-btn.active {
+      background: linear-gradient(135deg, var(--accent), var(--accent-sec));
+      color: #fff;
+      box-shadow: 0 2px 10px rgba(225, 29, 72, 0.35);
+    }
+    .platform-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .audit-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: rgba(12, 8, 10, 0.38);
+      font-size: 11px;
+    }
+    .audit-steps {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .audit-step {
+      padding: 3px 10px;
+      border-radius: var(--pill);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .audit-step.done {
+      border-color: rgba(34, 197, 94, 0.55);
+      color: #4ade80;
+      background: rgba(34, 197, 94, 0.1);
+    }
+    .audit-step.active {
+      border-color: var(--accent);
+      color: #fff;
+      background: rgba(225, 29, 72, 0.18);
+    }
+    .sensor-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      margin-top: 8px;
+    }
+    .sensor-pill, .gate-pill, .perm-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: var(--pill);
+      font-size: 10px;
+      font-family: var(--font-mono);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .sensor-pill.ok, .gate-pill.ok {
+      border-color: rgba(34, 197, 94, 0.45);
+      color: #4ade80;
+      background: rgba(34, 197, 94, 0.08);
+    }
+    .sensor-pill.warn, .gate-pill.warn, .perm-pill.warn {
+      border-color: rgba(245, 158, 11, 0.5);
+      color: #fbbf24;
+      background: rgba(245, 158, 11, 0.1);
+    }
+    .sensor-pill.err, .gate-pill.err, .perm-pill.danger {
+      border-color: rgba(239, 68, 68, 0.55);
+      color: #f87171;
+      background: rgba(239, 68, 68, 0.1);
+    }
+    .android-frame {
+      position: relative;
+      width: 340px;
+      max-width: 100%;
+      aspect-ratio: 9 / 19.5;
+      margin: 0 auto;
+      background: #050507;
+      border: 2px solid rgba(255, 255, 255, 0.14);
+      border-radius: 26px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .android-frame.landscape {
+      width: 720px;
+      aspect-ratio: 19.5 / 9;
+    }
+    .android-frame img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      cursor: crosshair;
+      display: none;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-drag: none;
+    }
+    .android-hw-bar {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .android-hw-btn {
+      background: none;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 5px 12px;
+      border-radius: var(--pill);
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .android-hw-btn:hover {
+      border-color: var(--accent);
+    }
+    .apk-triage-box {
+      margin-top: 12px;
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: rgba(10, 8, 10, 0.45);
+      font-size: 12px;
+    }
+    .post-t0-tag {
+      font-size: 9px;
+      padding: 1px 6px;
+      border-radius: var(--pill);
+      border: 1px solid var(--accent);
+      color: var(--accent);
+      margin-left: 6px;
+      font-family: var(--font-mono);
+    }
+
     @keyframes pulse {
 
       0%,
@@ -782,6 +946,10 @@
     <h1 class="title">
       <img src="maltrace-icon.svg" alt="MalTrace Icon" class="title-icon">
       <span>MalTrace</span>
+      <span class="platform-switch" id="platform-switch" title="Select sandbox target platform">
+        <button class="platform-btn active" id="plat-btn-linux" onclick="switchPlatform('linux')">Linux · QEMU</button>
+        <button class="platform-btn" id="plat-btn-android" onclick="switchPlatform('android')">Android · AVD</button>
+      </span>
     </h1>
     <div class="tabs">
       <div class="tab active" data-tab="overview">Dashboard</div>
@@ -848,6 +1016,24 @@
     <div class="content">
       <div class="tab-content">
         <div class="tab-panel active" id="panel-overview">
+          <div class="audit-bar" id="audit-workflow-bar">
+            <div class="audit-steps">
+              <span class="audit-step" id="step-1-vm">1. Start Clean Snapshot</span>
+              <span style="color:var(--muted)">→</span>
+              <span class="audit-step" id="step-2-base">2. Clean Baseline</span>
+              <span style="color:var(--muted)">→</span>
+              <span class="audit-step" id="step-3-t0">3. Detonate (T0)</span>
+              <span style="color:var(--muted)">→</span>
+              <span class="audit-step" id="step-4-report">4. Audit &amp; PDF</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span id="baseline-badge" style="color:var(--muted)">Baseline: off</span>
+              <button class="android-hw-btn" id="btn-capture-baseline" onclick="captureBaselineUi()">Capture Baseline</button>
+              <button class="android-hw-btn" id="btn-clear-baseline" onclick="clearBaselineUi()" style="display:none">Clear</button>
+              <button class="android-hw-btn" id="btn-mark-t0" onclick="markDetonationT0()">Mark T0</button>
+            </div>
+          </div>
+          <div class="sensor-strip" id="sensor-health-strip" style="margin-bottom:14px"></div>
           <div class="dash-grid">
             <div class="card dash-kpi">
               <div class="kpi-val" style="color:var(--text)" id="kpi-events">0</div>
@@ -908,7 +1094,7 @@
         <div class="tab-panel" id="panel-vmscreen">
           <div class="card">
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px">
-              <h3 style="margin:0">VM Screen <span id="vnc-status" style="font-size:12px;color:var(--muted)">disconnected</span></h3>
+              <h3 style="margin:0"><span id="vm-screen-title">VM Screen</span> <span id="vnc-status" style="font-size:12px;color:var(--muted)">disconnected</span></h3>
               <div style="display:flex;align-items:center;gap:10px">
                 <span id="vm-lifecycle-status" style="font-size:12px;color:var(--muted)">stopped</span>
                 <button id="vm-start-btn" onclick="vmAction('start')" style="background:linear-gradient(135deg,var(--accent),var(--accent-sec));border:none;border-radius:var(--pill);padding:7px 18px;color:#fff;font-size:12px;font-weight:600;cursor:pointer;box-shadow:0 4px 16px rgba(225,29,72,0.35)">Start VM</button>
@@ -919,13 +1105,28 @@
                 </button>
               </div>
             </div>
+            <div id="android-gates-strip" class="sensor-strip" style="display:none;margin-bottom:12px"></div>
             <div id="vm-error-box" style="display:none;background:rgba(239,68,68,0.1);border:1px solid var(--red);color:var(--red);border-radius:12px;padding:8px 12px;font-size:12px;font-family:var(--font-mono);white-space:pre-wrap;margin-bottom:12px"></div>
             <div id="vnc-wrap" style="position:relative;width:100%;max-width:800px;margin:0 auto">
               <div id="vnc-screen" style="width:100%;aspect-ratio:16/9;background:#000;border:1px solid var(--border);border-radius:12px;overflow:hidden"></div>
               <div id="vm-paused-badge" style="display:none;position:absolute;top:12px;right:12px;pointer-events:none;background:rgba(0,0,0,0.55);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid var(--border);color:#fff;border-radius:var(--pill);padding:4px 12px;font-size:11px;font-weight:700;letter-spacing:0.12em">PAUSED</div>
             </div>
+            <div id="android-screen-wrap" style="display:none">
+              <div class="android-frame" id="android-device-frame">
+                <img id="android-screen-img" alt="Android Emulator Screen" draggable="false">
+                <div id="android-screen-placeholder" style="color:var(--muted);font-size:12px;text-align:center;padding:24px">Start the Android AVD to view live screen</div>
+              </div>
+              <div class="android-hw-bar">
+                <button class="android-hw-btn" onclick="sendAndroidKey('back')">◀ Back</button>
+                <button class="android-hw-btn" onclick="sendAndroidKey('home')">● Home</button>
+                <button class="android-hw-btn" onclick="sendAndroidKey('recents')">■ Recents</button>
+                <button class="android-hw-btn" onclick="sendAndroidKey('power')">⏻ Wake/Power</button>
+                <button class="android-hw-btn" onclick="toggleAndroidOrientation()">↻ Rotate</button>
+                <button class="android-hw-btn" onclick="downloadAndroidScreenshot()">📷 Screenshot</button>
+              </div>
+            </div>
           </div>
-          <div class="card">
+          <div class="card" id="linux-send-file-card">
             <h3>Send File to VM</h3>
             <div style="display:flex;gap:8px;align-items:center">
               <div id="vm-file-name" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--surface-sec);border:1px solid var(--border);color:var(--muted);padding:8px 10px;border-radius:10px;font-size:12px">No file selected</div>
@@ -937,7 +1138,29 @@
             </div>
             <div id="vm-file-status" style="font-size:11px;color:var(--muted);margin-top:8px"></div>
           </div>
-          <div class="card">
+          <div class="card" id="android-apk-card" style="display:none">
+            <h3>Install &amp; Detonate APK</h3>
+            <div style="display:flex;gap:8px;align-items:center">
+              <div id="apk-file-name" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--surface-sec);border:1px solid var(--border);color:var(--muted);padding:8px 10px;border-radius:10px;font-size:12px">No APK selected</div>
+              <button onclick="document.getElementById('apk-file-picker').click()" title="Browse APK" style="background:none;border:1px solid var(--border);color:var(--text);width:36px;height:36px;flex-shrink:0;border-radius:10px;cursor:pointer;display:flex;align-items:center;justify-content:center">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>
+              </button>
+              <input id="apk-file-picker" type="file" accept=".apk" style="display:none">
+              <button id="apk-inspect-btn" disabled onclick="uploadAndInspectApk()" style="background:none;border:1px solid var(--border);color:var(--text);border-radius:var(--pill);padding:8px 16px;font-size:12px;font-weight:600;cursor:pointer;flex-shrink:0">Static Triage</button>
+            </div>
+            <div id="apk-triage-preview" class="apk-triage-box" style="display:none"></div>
+            <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin-top:12px">
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text);cursor:pointer">
+                <input id="apk-auto-grant" type="checkbox" checked style="accent-color:var(--accent)"> Auto-grant runtime permissions
+              </label>
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text);cursor:pointer">
+                <input id="apk-launch-main" type="checkbox" checked style="accent-color:var(--accent)"> Launch main activity
+              </label>
+              <button id="apk-detonate-btn" disabled onclick="detonateActiveApk()" style="background:linear-gradient(135deg,var(--accent),var(--accent-sec));border:none;border-radius:var(--pill);padding:8px 18px;color:#fff;font-size:12px;font-weight:600;cursor:pointer;opacity:0.45">Install &amp; Detonate (T0)</button>
+            </div>
+            <div id="apk-action-status" style="font-size:11px;color:var(--muted);margin-top:8px"></div>
+          </div>
+          <div class="card" id="linux-settings-card">
             <h3>Quick VM Settings</h3>
             <div style="display:flex;gap:20px;flex-wrap:wrap;margin-bottom:14px">
               <div>
@@ -991,6 +1214,64 @@
             <div id="vm-last-restore" style="font-size:11px;color:var(--muted);margin-bottom:10px"></div>
             <button onclick="saveVmConfig()" style="background:linear-gradient(135deg,var(--accent),var(--accent-sec));border:none;border-radius:var(--pill);padding:8px 18px;color:#fff;font-size:12px;font-weight:600;cursor:pointer">Apply on Next Start</button>
             <div id="vm-cfg-status" style="font-size:11px;color:var(--muted);margin-top:8px"></div>
+          </div>
+          <div class="card" id="android-settings-card" style="display:none">
+            <h3>Quick Android Emulator Settings</h3>
+            <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:14px">
+              <div>
+                <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px">AVD Profile</label>
+                <div style="display:flex;gap:6px">
+                  <select id="and-cfg-avd" style="background:var(--surface-sec);border:1px solid var(--border);color:var(--text);padding:6px 10px;border-radius:10px;font-size:12px;outline:none;min-width:180px"></select>
+                  <button class="android-hw-btn" onclick="loadAndroidAvds()">↻</button>
+                </div>
+              </div>
+              <div>
+                <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px">RAM (MB)</label>
+                <select id="and-cfg-ram" style="background:var(--surface-sec);border:1px solid var(--border);color:var(--text);padding:6px 10px;border-radius:10px;font-size:12px;outline:none">
+                  <option value="2048">2048</option>
+                  <option value="4096" selected>4096</option>
+                  <option value="6144">6144</option>
+                  <option value="8192">8192</option>
+                </select>
+              </div>
+              <div>
+                <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px">vCPUs</label>
+                <select id="and-cfg-cpus" style="background:var(--surface-sec);border:1px solid var(--border);color:var(--text);padding:6px 10px;border-radius:10px;font-size:12px;outline:none">
+                  <option value="2">2</option>
+                  <option value="4" selected>4</option>
+                  <option value="6">6</option>
+                  <option value="8">8</option>
+                </select>
+              </div>
+              <div>
+                <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px">Network Policy</label>
+                <select id="and-cfg-net" style="background:var(--surface-sec);border:1px solid var(--border);color:var(--text);padding:6px 10px;border-radius:10px;font-size:12px;outline:none">
+                  <option value="isolated">Isolated (Offline — Recommended)</option>
+                  <option value="sinkhole">Offline + DNS Sinkhole (No Internet)</option>
+                  <option value="setup_internet">Setup Only (Internet ON — No Detonation)</option>
+                </select>
+              </div>
+            </div>
+            <div style="display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start;margin-bottom:14px">
+              <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text);cursor:pointer">
+                <input id="and-cfg-detonation" type="checkbox" checked style="accent-color:var(--accent)">
+                Detonation mode (-read-only -no-snapshot-save)
+              </label>
+              <div>
+                <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text);cursor:pointer">
+                  <input id="and-cfg-frida" type="checkbox" style="accent-color:var(--accent)">
+                  Deep API Hooks (Frida · Opt-In)
+                </label>
+                <div style="font-size:11px;color:var(--muted);margin-top:4px;max-width:440px">Enables targeted Java/Kotlin API hooks (DexClassLoader, SMS, Accessibility, Crypto) inside the target app. Increases argument visibility, but evasive samples with anti-Frida checks may alter behavior or exit.</div>
+              </div>
+              <div>
+                <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px">Custom Kernel (-kernel, optional)</label>
+                <input id="and-cfg-kernel" type="text" placeholder="/path/to/bzImage (leave blank for AVD GKI)" style="width:280px;background:var(--surface-sec);border:1px solid var(--border);color:var(--text);padding:6px 10px;border-radius:10px;font-size:12px;outline:none">
+              </div>
+            </div>
+            <div id="and-avd-warnings" style="font-size:11px;color:var(--amber);margin-bottom:10px"></div>
+            <button onclick="saveAndroidConfig()" style="background:linear-gradient(135deg,var(--accent),var(--accent-sec));border:none;border-radius:var(--pill);padding:8px 18px;color:#fff;font-size:12px;font-weight:600;cursor:pointer">Apply Android Settings</button>
+            <div id="and-cfg-status" style="font-size:11px;color:var(--muted);margin-top:8px"></div>
           </div>
           <div class="card" id="vm-snapshots-card">
             <h3>VM Snapshots</h3>
@@ -1118,11 +1399,11 @@
     function formatTime(s) { const m = Math.floor(s / 60), h = Math.floor(m / 60); return h > 0 ? `${h}h${m % 60}m` : m > 0 ? `${m}m${s % 60}s` : `${s}s` }
     function timeAgo(ts) { const d = Math.floor(Date.now() / 1000 - ts); return d < 60 ? `${d}s ago` : d < 3600 ? `${Math.floor(d / 60)}m ago` : `${Math.floor(d / 3600)}h ago` }
     function escapeHtml(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') }
-    function switchTab(n) { document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === n)); document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `panel-${n}`)); if (n === 'vmscreen') connectVncScreen() }
+    function switchTab(n) { document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === n)); document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `panel-${n}`)); if (n === 'vmscreen') { if (currentPlatform === 'android') startAndroidScreenPolling(); else connectVncScreen() } else { stopAndroidScreenPolling() } }
     document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => switchTab(t.dataset.tab)));
 
     function toggleVmFullscreen() {
-      const el = document.getElementById('vnc-screen');
+      const el = currentPlatform === 'android' ? document.getElementById('android-device-frame') : document.getElementById('vnc-screen');
       if (!document.fullscreenElement) {
         (el.requestFullscreen || el.webkitRequestFullscreen)?.call(el);
       } else {
@@ -1407,6 +1688,12 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
       buckets.forEach((v, i) => { const x = 20 + i * bw + bw / 2, y = h - 20 - (v / max) * (h - 40); i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y) });
       ctx.stroke();
       ctx.lineTo(20 + (bCount - 1) * bw + bw / 2, h - 20); ctx.lineTo(20 + bw / 2, h - 20); ctx.closePath(); ctx.fill();
+      if (detonationT0 && now - detonationT0 >= 0 && now - detonationT0 <= span) {
+        const tx = 20 + ((span - (now - detonationT0)) / span) * (w - 40);
+        ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.moveTo(tx, 10); ctx.lineTo(tx, h - 20); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = '#fbbf24'; ctx.font = 'bold 10px "SF Mono", ui-monospace, monospace'; ctx.fillText('T0', tx + 3, 20);
+      }
       ctx.fillStyle = 'var(--muted)'; ctx.font = '10px "SF Pro Text", -apple-system, sans-serif'; ctx.fillText('5m ago', 20, h - 6); ctx.fillText('now', w - 30, h - 6);
     }
 
@@ -1501,7 +1788,15 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
       if (s.vm_running && s.vm_paused) document.getElementById('ollama-status').textContent = 'Analysis paused: batches are held until resume';
       const vmErrBox = document.getElementById('vm-error-box');
       if (s.vm_last_error) { vmErrBox.style.display = 'block'; vmErrBox.textContent = s.vm_last_error } else { vmErrBox.style.display = 'none' }
-      if (s.vm_running && !prevVmRunning) connectVncScreen();
+      if (s.platform && s.platform !== currentPlatform) { applyPlatformUi(s.platform); loadVmSnapshots() }
+      detonationT0 = s.detonation_t0 || null;
+      document.getElementById('plat-btn-linux').disabled = s.vm_running || s.vm_busy;
+      document.getElementById('plat-btn-android').disabled = s.vm_running || s.vm_busy;
+      updateAuditWorkflow(s);
+      renderSensorHealthStrip(s);
+      renderAndroidGates(s);
+      if (s.vm_running && !prevVmRunning) { if (currentPlatform === 'android') startAndroidScreenPolling(); else connectVncScreen() }
+      if (!s.vm_running && prevVmRunning && currentPlatform === 'android') stopAndroidScreenPolling();
       prevVmRunning = s.vm_running;
     }
 
@@ -1574,7 +1869,9 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
         const ic = b.status === 'complete' ? '✓' : b.status === 'analyzing' ? '⟳' : b.status === 'queued' ? '◎' : '✗';
         const sevDot = severityDotClass(b);
         const searchIcon = (b.search_performed || (b.search && b.search.performed)) ? '<span title="External search performed" style="font-size:10px;margin-left:4px">🔍</span>' : '';
-        return `<div class="batch-item ${b.id === activeBatchId ? 'active' : ''}" onclick="selectBatch(${b.id})"><div style="display:flex;align-items:center;justify-content:space-between"><div class="batch-id">Batch #${b.id}${searchIcon}</div>${sevDot}</div><div class="batch-meta">${b.event_count} events · ${timeAgo(b.timestamp)}</div><div class="batch-status ${sc}">${ic} ${b.status}${b.duration ? ' · ' + b.duration + 's' : ''}</div></div>`
+        const t0Tag = b.post_t0 ? '<span class="post-t0-tag">T0+</span>' : '';
+        const platTag = b.platform === 'android' ? '<span class="post-t0-tag" style="border-color:var(--border);color:var(--muted)">AND</span>' : '';
+        return `<div class="batch-item ${b.id === activeBatchId ? 'active' : ''}" onclick="selectBatch(${b.id})"><div style="display:flex;align-items:center;justify-content:space-between"><div class="batch-id">Batch #${b.id}${platTag}${t0Tag}${searchIcon}</div>${sevDot}</div><div class="batch-meta">${b.event_count} events · ${timeAgo(b.timestamp)}</div><div class="batch-status ${sc}">${ic} ${b.status}${b.duration ? ' · ' + b.duration + 's' : ''}</div></div>`
       }).join('');
     }
 
@@ -1606,7 +1903,8 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
         body = a.techniques.map(t => `<div style="margin:4px 0;font-size:12px"><a href="${t.url}" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600;font-family:var(--font-mono)">${escapeHtml(t.id)}</a> ${escapeHtml(t.name)} <span style="color:var(--muted)">· ${t.tactics.map(escapeHtml).join(', ')}</span>${t.replaces ? `<span style="color:var(--muted);font-size:11px"> (LLM cited revoked ${escapeHtml(t.replaces)})</span>` : ''}</div>`).join('');
         if (a.rejected.length) body += `<div style="margin-top:8px;font-size:11px;color:var(--muted)">Discarded: ${a.rejected.map(r => `<span style="font-family:var(--font-mono)">${escapeHtml(r.id)}</span> — ${escapeHtml(r.reason)}`).join('; ')}</div>`;
       }
-      return `<div style="font-size:12px;font-weight:600;margin-bottom:8px;margin-top:16px;color:var(--muted)">MITRE ATT&CK <span style="font-weight:400">(Enterprise v${escapeHtml(a.version)}, IDs validated for existence and platform, not for relevance to the log)</span></div><div class="response-box">${body}</div>`;
+      const domainLabel = a.domain || (b.platform === 'android' ? 'Mobile (Android)' : 'Enterprise');
+      return `<div style="font-size:12px;font-weight:600;margin-bottom:8px;margin-top:16px;color:var(--muted)">MITRE ATT&CK <span style="font-weight:400">(${escapeHtml(domainLabel)} v${escapeHtml(a.version)}, IDs validated for existence and platform, not for relevance to the log)</span></div><div class="response-box">${body}</div>`;
     }
 
     function reportBaseUrl(kind, id) {
@@ -1814,7 +2112,12 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
         const idx = batches.findIndex(x => x.id === b.id);
         if (idx >= 0) { batches[idx].search = b.search; batches[idx].classification = b.classification }
         let ev = b.events.slice(-50).map(e => `<div class="event-line" style="font-size:11px">${escapeHtml(e)}</div>`).join('');
-        detailContainer.innerHTML = `<div class="batch-detail-header"><div><h3>Batch #${b.id}</h3><div style="font-size:12px;color:var(--muted)">${b.event_count} events · Status: ${b.status} · Duration: ${b.duration || 0}s · Tokens: ${b.tokens || 0}</div><div id="batch-classification-${b.id}">${renderClassificationBadges(b)}</div></div><div id="batch-report-actions-${b.id}">${renderReportActions(b, 'batch')}</div></div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">EVENTS (last 50)</div><div class="events-box">${ev}</div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">ANALYSIS RESPONSE</div><div class="response-box" id="batch-response-${b.id}">${b.response ? escapeHtml(b.response) : '<span style="color:var(--muted)">Waiting for analysis...</span>'}</div><div id="batch-attack-wrap-${b.id}">${renderAttackBlock(b)}</div><div id="batch-search-wrap-${b.id}">${renderSearchBlock(b)}${renderSearchButton(b)}</div>`;
+        let apkBanner = '';
+        if (b.platform === 'android' && b.android_context && b.android_context.apk_profile) {
+          const apk = b.android_context.apk_profile;
+          apkBanner = `<div class="apk-triage-box" style="margin-bottom:14px"><div style="font-weight:600;margin-bottom:4px">Android Target APK: <span style="font-family:var(--font-mono);color:var(--accent)">${escapeHtml(apk.package_name || '-')}</span></div><div style="font-size:11px;color:var(--muted);font-family:var(--font-mono)">SHA-256: ${escapeHtml(apk.sha256 || '-')} · Net: ${escapeHtml(b.android_context.network_policy || 'isolated')} · Hooks: ${b.android_context.frida_hooks_enabled ? 'Frida Opt-In' : 'Stealth (Off)'}</div></div>`;
+        }
+        detailContainer.innerHTML = `<div class="batch-detail-header"><div><h3>Batch #${b.id}${b.platform === 'android' ? ' · Android' : ''}</h3><div style="font-size:12px;color:var(--muted)">${b.event_count} events · Status: ${b.status} · Duration: ${b.duration || 0}s · Tokens: ${b.tokens || 0}</div><div id="batch-classification-${b.id}">${renderClassificationBadges(b)}</div></div><div id="batch-report-actions-${b.id}">${renderReportActions(b, 'batch')}</div></div>${apkBanner}<div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">EVENTS (last 50)</div><div class="events-box">${ev}</div><div style="font-size:12px;font-weight:600;margin-bottom:8px;color:var(--muted)">ANALYSIS RESPONSE</div><div class="response-box" id="batch-response-${b.id}">${b.response ? escapeHtml(b.response) : '<span style="color:var(--muted)">Waiting for analysis...</span>'}</div><div id="batch-attack-wrap-${b.id}">${renderAttackBlock(b)}</div><div id="batch-search-wrap-${b.id}">${renderSearchBlock(b)}${renderSearchButton(b)}</div>`;
       });
     }
 
@@ -2166,6 +2469,427 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
       document.body.appendChild(a); a.click(); document.body.removeChild(a);
       setTimeout(() => { btn.textContent = '⬇ Export ZIP'; btn.disabled = false }, 1500);
     }
+
+    let currentPlatform = 'linux';
+    let detonationT0 = null;
+    let androidScreenTimer = null;
+    let androidPickedApk = null;
+    let activeApkProfile = null;
+    let androidAvdCache = [];
+
+    function applyPlatformUi(platform) {
+      currentPlatform = platform === 'android' ? 'android' : 'linux';
+      const isAnd = currentPlatform === 'android';
+      document.getElementById('plat-btn-linux').classList.toggle('active', !isAnd);
+      document.getElementById('plat-btn-android').classList.toggle('active', isAnd);
+      document.getElementById('vm-screen-title').textContent = isAnd ? 'Android Device Screen' : 'VM Screen';
+      document.getElementById('vm-start-btn').textContent = isAnd ? 'Start AVD' : 'Start VM';
+      document.getElementById('vm-stop-btn').textContent = isAnd ? 'Stop AVD' : 'Stop VM';
+      document.getElementById('vnc-wrap').style.display = isAnd ? 'none' : 'block';
+      document.getElementById('android-screen-wrap').style.display = isAnd ? 'block' : 'none';
+      document.getElementById('android-gates-strip').style.display = isAnd ? 'flex' : 'none';
+      document.getElementById('linux-send-file-card').style.display = isAnd ? 'none' : 'block';
+      document.getElementById('android-apk-card').style.display = isAnd ? 'block' : 'none';
+      document.getElementById('linux-settings-card').style.display = isAnd ? 'none' : 'block';
+      document.getElementById('android-settings-card').style.display = isAnd ? 'block' : 'none';
+      if (isAnd) {
+        loadAndroidAvds();
+        loadAndroidConfig();
+        document.getElementById('vnc-status').textContent = vmIsRunning ? 'adb screen' : 'stopped';
+      } else {
+        stopAndroidScreenPolling();
+      }
+    }
+
+    function switchPlatform(target) {
+      if (target === currentPlatform || vmIsRunning) return;
+      const clearBatches = batches.length > 0 && confirm('Clear existing batches from the previous platform session?');
+      fetch('/api/platform', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ platform: target, clear_batches: clearBatches }),
+      }).then(r => r.json().then(d => ({ ok: r.ok, d }))).then(({ ok, d }) => {
+        if (!ok) { alert(d.error || 'Cannot switch platform'); return }
+        applyPlatformUi(d.platform);
+        loadVmSnapshots();
+        if (clearBatches) {
+          batches = []; activeBatchId = null; eventTimeline = []; renderBatchList(); drawTimeline();
+        }
+        pollStatus();
+      }).catch(() => {});
+    }
+
+    function updateAuditWorkflow(s) {
+      const base = s.baseline || {};
+      const hasComplete = (s.batch_count || 0) > 0;
+      const step1 = document.getElementById('step-1-vm');
+      const step2 = document.getElementById('step-2-base');
+      const step3 = document.getElementById('step-3-t0');
+      const step4 = document.getElementById('step-4-report');
+      if (step1) step1.className = 'audit-step ' + (s.vm_running ? 'done' : 'active');
+      if (step2) step2.className = 'audit-step ' + (base.active ? 'done' : (s.vm_running ? 'active' : ''));
+      if (step3) step3.className = 'audit-step ' + (s.detonation_t0 ? 'done' : (base.active ? 'active' : ''));
+      if (step4) step4.className = 'audit-step ' + (s.detonation_t0 && hasComplete ? 'active' : '');
+      const badge = document.getElementById('baseline-badge');
+      const clearBtn = document.getElementById('btn-clear-baseline');
+      if (badge) {
+        badge.textContent = base.active
+          ? `Baseline: ${base.signatures || 0} sigs (${(base.batch_ids || []).length} batches)`
+          : 'Baseline: off';
+        badge.style.color = base.active ? 'var(--green)' : 'var(--muted)';
+      }
+      if (clearBtn) clearBtn.style.display = base.active ? 'inline-block' : 'none';
+    }
+
+    function renderSensorHealthStrip(s) {
+      const strip = document.getElementById('sensor-health-strip');
+      if (!strip) return;
+      const sensors = s.heartbeat_sensors || [];
+      const andCols = (s.android && s.android.collectors) || {};
+      const items = [];
+      if (s.platform === 'android') {
+        Object.keys(andCols).forEach(name => {
+          const on = !!andCols[name];
+          const cls = on ? 'ok' : (name === 'android_frida_hook' ? '' : (s.vm_running ? 'warn' : ''));
+          items.push(`<span class="sensor-pill ${cls}">● ${escapeHtml(name)}</span>`);
+        });
+      }
+      sensors.forEach(name => {
+        if (s.platform === 'android' && Object.prototype.hasOwnProperty.call(andCols, name)) return;
+        items.push(`<span class="sensor-pill ok">♥ ${escapeHtml(name)}</span>`);
+      });
+      strip.innerHTML = items.length ? '<span style="font-size:10px;color:var(--muted);margin-right:4px">SENSORS</span>' + items.join('') : '';
+    }
+
+    function renderAndroidGates(s) {
+      const strip = document.getElementById('android-gates-strip');
+      if (!strip || s.platform !== 'android') return;
+      const andState = s.android || {};
+      const cfg = andState.config || {};
+      const gates = andState.gates;
+      const pills = [];
+      if (gates) {
+        pills.push(`<span class="gate-pill ${gates.read_only_disk ? 'ok' : 'warn'}">${gates.read_only_disk ? 'READ-ONLY' : 'WRITABLE'}</span>`);
+        pills.push(`<span class="gate-pill ${gates.no_snapshot_save ? 'ok' : 'warn'}">${gates.no_snapshot_save ? 'NO-SAVE' : 'SAVE-ON-EXIT'}</span>`);
+        pills.push(`<span class="gate-pill ${gates.isolation_passed ? 'ok' : 'err'}">${gates.isolation_passed ? 'NET ISOLATED' : 'NET UNVERIFIED'}</span>`);
+        pills.push(`<span class="gate-pill ${gates.ebpf_loaded ? 'ok' : 'warn'}">${gates.ebpf_loaded ? 'eBPF CO-RE READY' : 'eBPF OFF (USER BUILD)'}</span>`);
+        pills.push(`<span class="gate-pill ${gates.frida_enabled ? 'warn' : 'ok'}">${gates.frida_enabled ? 'FRIDA HOOKS ON' : 'HOOKS OFF (STEALTH)'}</span>`);
+      } else {
+        pills.push(`<span class="gate-pill">${cfg.detonation ? 'DETONATION ARMED' : 'PERSISTENT MODE'}</span>`);
+        pills.push(`<span class="gate-pill">NET: ${escapeHtml(cfg.network_policy || 'isolated')}</span>`);
+        pills.push(`<span class="gate-pill">${cfg.frida_hooks_enabled ? 'FRIDA OPT-IN' : 'HOOKS OFF'}</span>`);
+      }
+      strip.innerHTML = pills.join('');
+    }
+
+    function captureBaselineUi() {
+      fetch('/api/baseline/capture', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+        .then(r => r.json().then(d => ({ ok: r.ok, d })))
+        .then(({ ok, d }) => {
+          if (!ok) alert(d.error || 'Could not capture baseline');
+          pollStatus();
+        }).catch(() => {});
+    }
+
+    function clearBaselineUi() {
+      fetch('/api/baseline', { method: 'DELETE' }).then(() => pollStatus()).catch(() => {});
+    }
+
+    function markDetonationT0() {
+      fetch('/api/detonation/mark-t0', { method: 'POST' }).then(() => pollStatus()).catch(() => {});
+    }
+
+    function loadAndroidAvds() {
+      fetch('/api/android/avds').then(r => r.json()).then(d => {
+        androidAvdCache = d.avds || [];
+        const sel = document.getElementById('and-cfg-avd');
+        if (!androidAvdCache.length) {
+          sel.innerHTML = '<option value="">No local AVDs detected</option>';
+          document.getElementById('and-avd-warnings').textContent = 'Create a userdebug AVD (google_apis) via avdmanager or Android Studio to run Android detonation.';
+          return;
+        }
+        sel.innerHTML = androidAvdCache.map(a => {
+          const meta = [a.api_level ? `API ${a.api_level}` : '', a.abi || '', a.is_userdebug === true ? 'userdebug' : (a.is_userdebug === false ? 'user/no-root' : '')].filter(Boolean).join(' · ');
+          return `<option value="${escapeSnapHtml(a.name)}">${escapeSnapHtml(a.name)}${meta ? ' (' + escapeSnapHtml(meta) + ')' : ''}</option>`;
+        }).join('');
+        updateAvdWarningBanner();
+      }).catch(() => {});
+    }
+
+    function updateAvdWarningBanner() {
+      const sel = document.getElementById('and-cfg-avd');
+      const chosen = androidAvdCache.find(a => a.name === sel.value);
+      const box = document.getElementById('and-avd-warnings');
+      box.textContent = (chosen && chosen.warnings && chosen.warnings.length) ? chosen.warnings.join(' · ') : '';
+    }
+    document.getElementById('and-cfg-avd').addEventListener('change', updateAvdWarningBanner);
+
+    function loadAndroidConfig() {
+      fetch('/api/android/config').then(r => r.json()).then(cfg => {
+        if (cfg.avd_name) document.getElementById('and-cfg-avd').value = cfg.avd_name;
+        document.getElementById('and-cfg-ram').value = cfg.ram_mb || 4096;
+        document.getElementById('and-cfg-cpus').value = cfg.cpus || 4;
+        document.getElementById('and-cfg-net').value = cfg.network_policy || 'isolated';
+        document.getElementById('and-cfg-detonation').checked = !!cfg.detonation;
+        document.getElementById('and-cfg-frida').checked = !!cfg.frida_hooks_enabled;
+        document.getElementById('and-cfg-kernel').value = cfg.custom_kernel_path || '';
+      }).catch(() => {});
+    }
+
+    function saveAndroidConfig() {
+      const statusEl = document.getElementById('and-cfg-status');
+      statusEl.style.color = 'var(--muted)'; statusEl.textContent = 'Saving...';
+      const body = {
+        avd_name: document.getElementById('and-cfg-avd').value,
+        ram_mb: parseInt(document.getElementById('and-cfg-ram').value, 10),
+        cpus: parseInt(document.getElementById('and-cfg-cpus').value, 10),
+        network_policy: document.getElementById('and-cfg-net').value,
+        detonation: document.getElementById('and-cfg-detonation').checked,
+        frida_hooks_enabled: document.getElementById('and-cfg-frida').checked,
+        custom_kernel_path: document.getElementById('and-cfg-kernel').value.trim(),
+      };
+      fetch('/api/android/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+        .then(r => r.json().then(d => ({ ok: r.ok, d })))
+        .then(({ ok, d }) => {
+          statusEl.style.color = ok ? 'var(--green)' : 'var(--red)';
+          statusEl.textContent = ok ? 'Saved. Takes effect on next Start AVD.' : (d.error || 'Save failed');
+          if (ok) pollStatus();
+        }).catch(() => { statusEl.style.color = 'var(--red)'; statusEl.textContent = 'Failed to save.' });
+    }
+
+    const apkPicker = document.getElementById('apk-file-picker');
+    apkPicker.addEventListener('change', () => {
+      androidPickedApk = apkPicker.files[0] || null;
+      document.getElementById('apk-file-name').textContent = androidPickedApk ? androidPickedApk.name : 'No APK selected';
+      document.getElementById('apk-inspect-btn').disabled = !androidPickedApk;
+    });
+
+    function renderApkTriage(apk) {
+      activeApkProfile = apk;
+      const box = document.getElementById('apk-triage-preview');
+      const detBtn = document.getElementById('apk-detonate-btn');
+      if (!apk) { box.style.display = 'none'; detBtn.disabled = true; detBtn.style.opacity = '0.45'; return }
+      const perms = (apk.dangerous_permissions || []).map(p => `<span class="perm-pill danger">${escapeHtml(p.replace('android.permission.', ''))}</span>`).join(' ');
+      const abis = (apk.native_abis && apk.native_abis.length) ? apk.native_abis.join(', ') : 'Pure Dalvik/DEX';
+      const abiWarn = (apk.abi_warnings || []).length ? `<div style="margin-top:6px;color:var(--amber);font-size:11px">⚠ ${apk.abi_warnings.map(escapeHtml).join(' ')}</div>` : '';
+      const comp = apk.components || {};
+      const special = [];
+      if ((comp.accessibility_services || []).length) special.push('<span class="perm-pill danger">AccessibilityService</span>');
+      if ((comp.device_admin_receivers || []).length) special.push('<span class="perm-pill danger">DeviceAdmin</span>');
+      if ((comp.boot_receivers || []).length) special.push('<span class="perm-pill warn">BOOT_COMPLETED</span>');
+      box.innerHTML = `<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px"><strong>${escapeHtml(apk.package_name)}</strong><span style="color:var(--muted);font-family:var(--font-mono);font-size:11px">v${escapeHtml(apk.version_name || '?')} · SDK ${apk.min_sdk || '?'}→${apk.target_sdk || '?'} · ABIs: ${escapeHtml(abis)}</span></div><div style="font-family:var(--font-mono);font-size:10px;color:var(--muted);margin-top:4px;word-break:break-all">SHA-256: ${escapeHtml(apk.sha256)}</div>${abiWarn}<div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:4px">${special.join('')}${perms || '<span class="perm-pill">No dangerous permissions declared</span>'}</div>`;
+      box.style.display = 'block';
+      detBtn.disabled = false;
+      detBtn.style.opacity = '1';
+    }
+
+    function uploadAndInspectApk() {
+      if (!androidPickedApk) return;
+      const st = document.getElementById('apk-action-status');
+      st.style.color = 'var(--muted)'; st.textContent = 'Running static triage...';
+      fetch('/api/android/apk/inspect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': androidPickedApk.name },
+        body: androidPickedApk,
+      }).then(r => r.json().then(d => ({ ok: r.ok, d }))).then(({ ok, d }) => {
+        if (!ok) { st.style.color = 'var(--red)'; st.textContent = d.error || 'Inspection failed'; return }
+        renderApkTriage(d.apk);
+        st.style.color = 'var(--green)'; st.textContent = 'Static triage complete. Ready to detonate.';
+      }).catch(() => { st.style.color = 'var(--red)'; st.textContent = 'Inspection request failed.' });
+    }
+
+    function detonateActiveApk() {
+      if (!activeApkProfile) return;
+      const st = document.getElementById('apk-action-status');
+      st.style.color = 'var(--muted)'; st.textContent = 'Installing & detonating APK...';
+      fetch('/api/android/apk/detonate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          auto_grant_permissions: document.getElementById('apk-auto-grant').checked,
+          launch_main_activity: document.getElementById('apk-launch-main').checked,
+        }),
+      }).then(r => r.json().then(d => ({ ok: r.ok, d }))).then(({ ok, d }) => {
+        if (!ok) { st.style.color = 'var(--red)'; st.textContent = d.error || 'Detonation failed'; return }
+        const det = d.detonation;
+        st.style.color = 'var(--green)';
+        st.textContent = `Detonated ${det.package_name} (UID ${det.uid ?? '?'}) · T0 marked${det.frida_attached ? ' · Frida attached' : ''}.`;
+        pollStatus();
+      }).catch(() => { st.style.color = 'var(--red)'; st.textContent = 'Detonation request failed.' });
+    }
+
+    let androidFrameInFlight = false;
+    let androidFramePending = false;
+
+    function pollAndroidScreenFrame() {
+      if (currentPlatform !== 'android' || !vmIsRunning) return;
+      if (androidFrameInFlight) { androidFramePending = true; return }
+      androidFrameInFlight = true;
+      const img = document.getElementById('android-screen-img');
+      const ph = document.getElementById('android-screen-placeholder');
+      fetch('/api/android/screen.png?t=' + Date.now()).then(r => {
+        if (!r.ok) return null;
+        return r.blob();
+      }).then(blob => {
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        const prev = img.dataset.objUrl;
+        img.src = url;
+        img.dataset.objUrl = url;
+        img.style.display = 'block';
+        ph.style.display = 'none';
+        document.getElementById('vnc-status').textContent = 'live';
+        if (prev) setTimeout(() => URL.revokeObjectURL(prev), 1500);
+      }).catch(() => {}).finally(() => {
+        androidFrameInFlight = false;
+        if (androidFramePending) { androidFramePending = false; pollAndroidScreenFrame() }
+      });
+    }
+
+    function startAndroidScreenPolling() {
+      stopAndroidScreenPolling();
+      pollAndroidScreenFrame();
+      androidScreenTimer = setInterval(pollAndroidScreenFrame, 900);
+    }
+
+    function stopAndroidScreenPolling() {
+      if (androidScreenTimer) { clearInterval(androidScreenTimer); androidScreenTimer = null }
+    }
+
+    const ANDROID_TAP_MOVE_THRESHOLD_PX = 8;
+    const ANDROID_LONG_PRESS_MS = 450;
+    const ANDROID_MIN_SWIPE_MS = 80;
+    const ANDROID_MAX_SWIPE_MS = 3000;
+    const ANDROID_WHEEL_SETTLE_MS = 120;
+    const ANDROID_WHEEL_SWIPE_MS = 180;
+    const ANDROID_REFRESH_DELAYS_MS = [150, 600, 1300];
+    let androidPointerStart = null;
+    let androidWheelDelta = 0;
+    let androidWheelTimer = null;
+    let androidWheelOrigin = null;
+
+    function androidContentBox(img) {
+      const rect = img.getBoundingClientRect();
+      const scale = Math.min(rect.width / img.naturalWidth, rect.height / img.naturalHeight);
+      const width = img.naturalWidth * scale;
+      const height = img.naturalHeight * scale;
+      return { left: rect.left + (rect.width - width) / 2, top: rect.top + (rect.height - height) / 2, width, height, scale };
+    }
+
+    function androidDevicePoint(img, ev, clampToScreen) {
+      if (!img.naturalWidth || !img.naturalHeight) return null;
+      const box = androidContentBox(img);
+      let rx = (ev.clientX - box.left) / box.width;
+      let ry = (ev.clientY - box.top) / box.height;
+      const inside = rx >= 0 && rx <= 1 && ry >= 0 && ry <= 1;
+      if (!inside && !clampToScreen) return null;
+      rx = Math.min(1, Math.max(0, rx));
+      ry = Math.min(1, Math.max(0, ry));
+      return { x: Math.round(rx * (img.naturalWidth - 1)), y: Math.round(ry * (img.naturalHeight - 1)) };
+    }
+
+    function refreshAndroidScreenSoon() {
+      ANDROID_REFRESH_DELAYS_MS.forEach(delay => setTimeout(pollAndroidScreenFrame, delay));
+    }
+
+    function postAndroidInput(payload) {
+      return fetch('/api/android/input', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }).then(refreshAndroidScreenSoon).catch(() => {});
+    }
+
+    function handleAndroidPointerDown(ev) {
+      if (ev.button !== 0) return;
+      const img = ev.currentTarget;
+      const point = androidDevicePoint(img, ev, false);
+      if (!point) return;
+      ev.preventDefault();
+      img.setPointerCapture(ev.pointerId);
+      androidPointerStart = { point, clientX: ev.clientX, clientY: ev.clientY, time: performance.now(), pointerId: ev.pointerId };
+    }
+
+    function handleAndroidPointerUp(ev) {
+      const start = androidPointerStart;
+      if (!start || start.pointerId !== ev.pointerId) return;
+      androidPointerStart = null;
+      const img = ev.currentTarget;
+      const end = androidDevicePoint(img, ev, true);
+      if (!end) return;
+      const elapsed = Math.round(performance.now() - start.time);
+      const moved = Math.hypot(ev.clientX - start.clientX, ev.clientY - start.clientY);
+      if (moved < ANDROID_TAP_MOVE_THRESHOLD_PX && elapsed < ANDROID_LONG_PRESS_MS) {
+        postAndroidInput({ action: 'tap', x: start.point.x, y: start.point.y });
+        return;
+      }
+      const target = moved < ANDROID_TAP_MOVE_THRESHOLD_PX ? start.point : end;
+      const duration = Math.min(ANDROID_MAX_SWIPE_MS, Math.max(ANDROID_MIN_SWIPE_MS, elapsed));
+      postAndroidInput({ action: 'swipe', x1: start.point.x, y1: start.point.y, x2: target.x, y2: target.y, duration_ms: duration });
+    }
+
+    function handleAndroidPointerCancel() {
+      androidPointerStart = null;
+    }
+
+    function flushAndroidWheel(img) {
+      androidWheelTimer = null;
+      const origin = androidWheelOrigin;
+      const delta = androidWheelDelta;
+      androidWheelDelta = 0;
+      androidWheelOrigin = null;
+      if (!origin || !delta || !img.naturalHeight) return;
+      const box = androidContentBox(img);
+      const deviceDelta = Math.round(delta / box.scale);
+      const maxY = img.naturalHeight - 1;
+      const y2 = Math.min(maxY, Math.max(0, origin.y - deviceDelta));
+      if (y2 === origin.y) return;
+      postAndroidInput({ action: 'swipe', x1: origin.x, y1: origin.y, x2: origin.x, y2, duration_ms: ANDROID_WHEEL_SWIPE_MS });
+    }
+
+    function handleAndroidWheel(ev) {
+      const img = ev.currentTarget;
+      const point = androidDevicePoint(img, ev, false);
+      if (!point) return;
+      ev.preventDefault();
+      if (!androidWheelOrigin) androidWheelOrigin = point;
+      androidWheelDelta += ev.deltaMode === 1 ? ev.deltaY * 40 : ev.deltaY;
+      if (androidWheelTimer) clearTimeout(androidWheelTimer);
+      androidWheelTimer = setTimeout(() => flushAndroidWheel(img), ANDROID_WHEEL_SETTLE_MS);
+    }
+
+    function bindAndroidScreenInput() {
+      const img = document.getElementById('android-screen-img');
+      img.addEventListener('pointerdown', handleAndroidPointerDown);
+      img.addEventListener('pointerup', handleAndroidPointerUp);
+      img.addEventListener('pointercancel', handleAndroidPointerCancel);
+      img.addEventListener('wheel', handleAndroidWheel, { passive: false });
+      img.addEventListener('contextmenu', ev => ev.preventDefault());
+    }
+
+    bindAndroidScreenInput();
+
+    function sendAndroidKey(action) {
+      postAndroidInput({ action });
+    }
+
+    function toggleAndroidOrientation() {
+      document.getElementById('android-device-frame').classList.toggle('landscape');
+    }
+
+    function downloadAndroidScreenshot() {
+      window.open('/api/android/screenshot.png', '_blank', 'noopener');
+    }
+
+    evtSource.addEventListener('platform_changed', e => {
+      const d = JSON.parse(e.data);
+      applyPlatformUi(d.platform);
+      if (d.cleared) { batches = []; activeBatchId = null; eventTimeline = []; renderBatchList(); drawTimeline() }
+      pollStatus();
+    });
+    evtSource.addEventListener('android_apk', e => { renderApkTriage(JSON.parse(e.data)) });
+    evtSource.addEventListener('detonation_t0', e => {
+      const d = JSON.parse(e.data);
+      detonationT0 = d.t0 || null;
+      drawTimeline();
+      pollStatus();
+    });
 
     function pollStatus() { fetch('/api/status').then(r => r.json()).then(updateStatus).catch(() => { document.getElementById('ollama-dot').className = 'dot dot-red'; document.getElementById('ollama-status').textContent = 'Disconnected' }) }
     pollStatus();

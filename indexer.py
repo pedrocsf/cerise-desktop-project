@@ -1,3 +1,4 @@
+import argparse
 import os
 import re
 import chromadb
@@ -5,10 +6,16 @@ from sentence_transformers import SentenceTransformer
 from tqdm import tqdm
 
 DOCS_DIR = "RAG_docs"
+ANDROID_DOCS_DIR = os.path.join("RAG_docs", "android")
 DB_DIR = "vector_db"
 COLLECTION_NAME = "security_docs"
-# Fine-tuned from nomic-ai/nomic-embed-text-v1.5 by finetune_embeddings.py
+ANDROID_COLLECTION_NAME = "security_docs_android"
 MODEL_NAME = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "cerise-embed-v1")
+
+PLATFORM_INDEX_SPECS = {
+    "linux": (DOCS_DIR, COLLECTION_NAME),
+    "android": (ANDROID_DOCS_DIR, ANDROID_COLLECTION_NAME),
+}
 
 DOCUMENT_PREFIX = "search_document: "
 
@@ -39,29 +46,31 @@ def chunk_document(content):
     return chunks
 
 
-def create_or_update_index():
-    if not os.path.exists(DOCS_DIR):
-        print(f"Error: Document directory '{DOCS_DIR}' not found.")
+def create_or_update_index(docs_dir=DOCS_DIR, collection_name=COLLECTION_NAME, model=None, client=None):
+    if not os.path.exists(docs_dir):
+        print(f"Error: Document directory '{docs_dir}' not found.")
         return
 
-    print("Initializing the indexer...")
-    print(f"Loading embedding model '{MODEL_NAME}'. This may take a while on the first run...")
-    model = SentenceTransformer(MODEL_NAME, trust_remote_code=True)
+    if model is None:
+        print("Initializing the indexer...")
+        print(f"Loading embedding model '{MODEL_NAME}'. This may take a while on the first run...")
+        model = SentenceTransformer(MODEL_NAME, trust_remote_code=True)
 
-    client = chromadb.PersistentClient(path=DB_DIR)
+    if client is None:
+        client = chromadb.PersistentClient(path=DB_DIR)
 
     collection = client.get_or_create_collection(
-        name=COLLECTION_NAME,
+        name=collection_name,
         metadata={"hnsw:space": "cosine"},
     )
 
-    print(f"Processing documents from directory: '{DOCS_DIR}'...")
+    print(f"Processing documents from directory: '{docs_dir}'...")
 
-    doc_files = [f for f in os.listdir(DOCS_DIR) if f.endswith(".md")]
+    doc_files = sorted(f for f in os.listdir(docs_dir) if f.endswith(".md"))
 
-    for filename in tqdm(doc_files, desc="Indexing documents"):
-        filepath = os.path.join(DOCS_DIR, filename)
-        with open(filepath, 'r', encoding='utf-8') as f:
+    for filename in tqdm(doc_files, desc=f"Indexing {collection_name}"):
+        filepath = os.path.join(docs_dir, filename)
+        with open(filepath, "r", encoding="utf-8") as f:
             content = f.read()
 
         chunks = chunk_document(content)
@@ -79,7 +88,20 @@ def create_or_update_index():
         collection.upsert(ids=ids, documents=documents, metadatas=metadatas, embeddings=embeddings)
 
     print("\nIndexing completed successfully!")
-    print(f"Total documents in collection '{COLLECTION_NAME}': {collection.count()}")
+    print(f"Total documents in collection '{collection_name}': {collection.count()}")
+
+
+def index_platforms(platform="linux"):
+    targets = list(PLATFORM_INDEX_SPECS.keys()) if platform == "all" else [platform]
+    model = SentenceTransformer(MODEL_NAME, trust_remote_code=True)
+    client = chromadb.PersistentClient(path=DB_DIR)
+    for target in targets:
+        docs_dir, collection_name = PLATFORM_INDEX_SPECS[target]
+        create_or_update_index(docs_dir=docs_dir, collection_name=collection_name, model=model, client=client)
+
 
 if __name__ == "__main__":
-    create_or_update_index()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--platform", choices=("linux", "android", "all"), default="linux")
+    args = parser.parse_args()
+    index_platforms(args.platform)

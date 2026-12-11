@@ -9,6 +9,9 @@ link_flags=(-lcrypto -lpthread)
 status=0
 
 while IFS= read -r -d '' source_file; do
+  if [[ "$source_file" == *.bpf.c ]]; then
+    continue
+  fi
   target="$output_directory/$(basename "${source_file%.c}")"
   flags=("${base_flags[@]}")
   if grep -q '#include "frame_auth.h"' "$source_file"; then

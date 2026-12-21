@@ -1,0 +1,49 @@
+#define S_IFMT 0xf000
+#define S_IFDIR 0x4000
+#define WRITE_FLAGS_MASK 0x243
+
+BEGIN
+{
+    printf("Monitoring sensitive file access (LSM)... Press Ctrl-C to end.\n");
+}
+
+lsm:file_open
+{
+    $file = args->file;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
+    {
+        return;
+    }
+    $flags = (uint32)$file->f_flags;
+    $target = path($file->f_path);
+
+    $matched = 0;
+    if ($target == "/etc/passwd" ||
+        $target == "/etc/shadow" ||
+        $target == "/etc/gshadow" ||
+        $target == "/etc/sudoers" ||
+        strncmp($target, "/etc/sudoers.d/", 15) == 0 ||
+        strncmp($target, "/root/.ssh/", 11) == 0 ||
+        strcontains($target, "/.ssh/") ||
+        strcontains($target, "/.aws/credentials") ||
+        strcontains($target, "/.kube/config") ||
+        strcontains($target, "/.docker/config.json"))
+    {
+        $matched = 1;
+    }
+    if (!$matched && strncmp($target, "/etc/modules-load.d/", 20) == 0 && ($flags & WRITE_FLAGS_MASK) != 0)
+    {
+        $matched = 1;
+    }
+    if (!$matched && strncmp($target, "/proc/", 6) == 0 && strcontains($target, "/environ"))
+    {
+        $matched = 1;
+    }
+
+    if ($matched)
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: %s\n",
+               comm, pid, uid, $flags, $target);
+    }
+}

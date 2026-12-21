@@ -10,3 +10,4 @@ secrets/
 datasets/
 virtual_machine/novnc/
 virtual_machine/.session_key
+virtual_machine/serial_ports.list

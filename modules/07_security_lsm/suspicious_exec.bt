@@ -1,0 +1,178 @@
+BEGIN
+{
+    printf("Monitoring suspicious executions (LSM)... Press Ctrl-C to end.\n");
+    printf("%-10s %-16s %-8s %-8s %-6s %s\n", "TIME", "COMM", "PID", "PPID", "UID", "PATH");
+    @ch_n = 0;
+}
+
+lsm:bprm_check_security
+{
+    $bprm = args->bprm;
+    if ($bprm->recursion_depth != 0)
+    {
+        return;
+    }
+    $filename = path($bprm->file->f_path);
+    $ppid = curtask->real_parent->pid;
+
+    $suspicious_path = 0;
+    if (strncmp($filename, "/tmp/", 5) == 0 ||
+        strncmp($filename, "/dev/shm/", 9) == 0 ||
+        strncmp($filename, "/var/tmp/", 9) == 0)
+    {
+        $suspicious_path = 1;
+    }
+
+    $unexpected_user = 0;
+    if (uid != 0 && uid != 1000 &&
+        ($filename == "/usr/bin/sudo" ||
+         $filename == "/bin/su" ||
+         $filename == "/usr/bin/su" ||
+         $filename == "/usr/bin/pkexec" ||
+         $filename == "/bin/pkexec"))
+    {
+        $unexpected_user = 1;
+    }
+
+    $shell_interpreter = 0;
+    if ($filename == "/bin/sh" ||
+        $filename == "/bin/bash" ||
+        $filename == "/bin/dash" ||
+        $filename == "/usr/bin/sh" ||
+        $filename == "/usr/bin/bash" ||
+        $filename == "/usr/bin/dash")
+    {
+        $shell_interpreter = 1;
+    }
+
+    if ($suspicious_path || $unexpected_user || $shell_interpreter)
+    {
+        printf("TIME: ");
+        time("%H:%M:%S  ");
+        printf("COMM: %-16s PID: %-8d PPID: %-8d UID: %-6d PATH: %s FLAGS:",
+               comm, pid, $ppid, uid, $filename);
+        if ($suspicious_path) { printf(" [SUSPICIOUS_PATH]"); }
+        if ($unexpected_user) { printf(" [UNEXPECTED_USER]"); }
+        if ($shell_interpreter) { printf(" [SHELL_INTERPRETER]"); }
+        printf("\n");
+    }
+}
+
+lsm:inode_rename
+{
+    $dentry = args->new_dentry;
+    $parent = $dentry->d_parent;
+    $parent_name = str($parent->d_name.name);
+    if ($parent_name == "uploads" ||
+        $parent_name == "media" ||
+        $parent_name == "www" ||
+        $parent_name == "htdocs")
+    {
+        $ppid = curtask->real_parent->pid;
+        printf("TIME: ");
+        time("%H:%M:%S  ");
+        printf("COMM: %-16s PID: %-8d PPID: %-8d UID: %-6d RENAME_TO: /%s/%s FLAGS: [MOVED_TO_SERVED_DIR]\n",
+               comm, pid, $ppid, uid, $parent_name, str($dentry->d_name.name));
+    }
+}
+
+lsm:path_chmod
+{
+    $target = path(args->path);
+    if (!@ch_seen[pid])
+    {
+        @ch_seen[pid] = 1;
+        $ppid = curtask->real_parent->pid;
+        printf("TIME: ");
+        time("%H:%M:%S  ");
+        printf("COMM: %-16s PID: %-8d PPID: %-8d UID: %-6d PATH: %s FLAGS: [CHMOD_CALLED]\n",
+               comm, pid, $ppid, uid, $target);
+    }
+    else
+    {
+        @ch_cnt[pid] += 1;
+        if (@ch_cnt[pid] == 1)
+        {
+            @ch_first[pid] = $target;
+            @ch_comm[pid] = comm;
+            @ch_ppid[pid] = curtask->real_parent->pid;
+            @ch_uid[pid] = uid;
+        }
+        @ch_last[pid] = $target;
+        if (!@ch_listed[pid])
+        {
+            $idx = (int64)@ch_n;
+            if ($idx < 32)
+            {
+                @ch_slot[$idx] = pid;
+                @ch_listed[pid] = 1;
+                @ch_n = $idx + 1;
+            }
+        }
+    }
+}
+
+interval:s:1
+{
+    $i = 0;
+    $total = (int64)@ch_n;
+    while ($i < 32 && $i < $total)
+    {
+        $p = @ch_slot[$i];
+        $n = @ch_cnt[$p];
+        if ($n > 0)
+        {
+            printf("{\"e\":\"chmod_agg\",\"c\":\"%s\",\"p\":%d,\"pp\":%d,\"u\":%d,\"n\":%d,\"first\":\"%s\",\"last\":\"%s\"}\n",
+                   @ch_comm[$p], $p, @ch_ppid[$p], @ch_uid[$p], $n, @ch_first[$p], @ch_last[$p]);
+            delete(@ch_cnt[$p]);
+            delete(@ch_first[$p]);
+            delete(@ch_last[$p]);
+            delete(@ch_comm[$p]);
+            delete(@ch_ppid[$p]);
+            delete(@ch_uid[$p]);
+        }
+        delete(@ch_listed[$p]);
+        delete(@ch_slot[$i]);
+        $i += 1;
+    }
+    if ($total > 0)
+    {
+        @ch_n = 0;
+    }
+}
+
+tracepoint:sched:sched_process_exit
+{
+    $n = @ch_cnt[pid];
+    if ($n > 0)
+    {
+        printf("{\"e\":\"chmod_agg\",\"c\":\"%s\",\"p\":%d,\"pp\":%d,\"u\":%d,\"n\":%d,\"first\":\"%s\",\"last\":\"%s\"}\n",
+               @ch_comm[pid], pid, @ch_ppid[pid], @ch_uid[pid], $n, @ch_first[pid], @ch_last[pid]);
+        delete(@ch_cnt[pid]);
+        delete(@ch_first[pid]);
+        delete(@ch_last[pid]);
+        delete(@ch_comm[pid]);
+        delete(@ch_ppid[pid]);
+        delete(@ch_uid[pid]);
+        delete(@ch_listed[pid]);
+    }
+    if (@ch_seen[pid])
+    {
+        delete(@ch_seen[pid]);
+    }
+}
+
+END
+{
+    clear(@ch_seen);
+    clear(@ch_cnt);
+    clear(@ch_first);
+    clear(@ch_last);
+    clear(@ch_comm);
+    clear(@ch_ppid);
+    clear(@ch_uid);
+    clear(@ch_listed);
+    clear(@ch_slot);
+    clear(@ch_n);
+    printf("\nMonitoring ended.\n");
+}

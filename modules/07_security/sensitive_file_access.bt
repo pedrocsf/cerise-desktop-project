@@ -1,216 +1,950 @@
 #!/usr/bin/env bpftrace
 
+#define PROC_SUPER_MAGIC 0x9fa0
+#define S_IFMT 0xf000
+#define S_IFDIR 0x4000
 
 BEGIN
 {
     printf("Monitoring sensitive file access... Press Ctrl-C to end.\n");
 }
 
-kprobe:do_sys_open
+kprobe:security_file_open
 {
-    $filename = str(arg1);
-    if ($filename == "/etc/passwd" ||
-        $filename == "/etc/shadow" ||
-        $filename == "/etc/sudoers" ||
-        $filename == "/root/.ssh/id_rsa")
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
     {
-        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: %s%s\n",
-               comm,
-               pid,
-               uid,
-               (uint32)arg2,
-               $filename,
-               "");
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 != $d3)
+    {
+        return;
+    }
+    $p1 = (uint8 *)$d1->d_name.name;
+    if ((uint64)$p1 == 0 || (*(uint64 *)$p1 & 0xffffffff) != 0x637465)
+    {
+        return;
+    }
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$n0 == 0)
+    {
+        return;
+    }
+    $w0 = *(uint64 *)$n0;
+    if (($w0 & 0xffffffffffffff) == 0x647773736170 ||
+        ($w0 & 0xffffffffffffff) == 0x776f64616873 ||
+        $w0 == 0x00776f6461687367 ||
+        $w0 == 0x007372656f647573)
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /etc/%s\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($n0, 12));
     }
 }
 
-kprobe:do_sys_open
+kprobe:security_file_open
 {
-    $filename = str(arg1);
-    if ($filename == "/root/.ssh/authorized_keys")
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
     {
-        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: %s%s\n",
-               comm,
-               pid,
-               uid,
-               (uint32)arg2,
-               $filename,
-               "");
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    $d4 = $d3->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 == $d3 || $d3 != $d4)
+    {
+        return;
+    }
+    $p2 = (uint8 *)$d2->d_name.name;
+    $p1 = (uint8 *)$d1->d_name.name;
+    if ((uint64)$p2 == 0 || (uint64)$p1 == 0)
+    {
+        return;
+    }
+    if ((*(uint64 *)$p2 & 0xffffffff) == 0x637465 &&
+        *(uint64 *)$p1 == 0x2e7372656f647573 &&
+        (*(uint64 *)($p1 + 8) & 0xffff) == 0x64)
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /etc/sudoers.d/%s\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($d0->d_name.name, 28));
     }
 }
 
-kprobe:do_sys_open
+kprobe:security_file_open
 {
-    $filename = str(arg1);
-    if ($filename == "/root/.bashrc" ||
-        $filename == "/root/.bash_history" ||
-        $filename == "/etc/ssh/id_rsa")
+    $file = (struct file *)arg0;
+    $flags = (uint32)$file->f_flags;
+    if (($flags & 3) == 0 && ($flags & 0x40) == 0 && ($flags & 0x200) == 0)
     {
-        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: %s%s\n",
-               comm,
-               pid,
-               uid,
-               (uint32)arg2,
-               $filename,
-               "");
+        return;
+    }
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
+    {
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    $d4 = $d3->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 == $d3 || $d3 != $d4)
+    {
+        return;
+    }
+    $p2 = (uint8 *)$d2->d_name.name;
+    $p1 = (uint8 *)$d1->d_name.name;
+    if ((uint64)$p2 == 0 || (uint64)$p1 == 0)
+    {
+        return;
+    }
+    if ((*(uint64 *)$p2 & 0xffffffff) == 0x637465 &&
+        *(uint64 *)$p1 == 0x2d73656c75646f6d &&
+        (*(uint64 *)($p1 + 8) & 0xffffffffffffff) == 0x642e64616f6c)
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /etc/modules-load.d/%s\n",
+               comm, pid, uid, $flags, str($d0->d_name.name, 28));
     }
 }
 
-kprobe:do_sys_open
+kprobe:security_file_open
 {
-    $filename = str(arg1);
-    if ($filename == "/etc/ssh/id_dsa" ||
-        $filename == "/etc/ssh/id_ecdsa")
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
     {
-        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: %s%s\n",
-               comm,
-               pid,
-               uid,
-               (uint32)arg2,
-               $filename,
-               "");
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 != $d3)
+    {
+        return;
+    }
+    $p1 = (uint8 *)$d1->d_name.name;
+    if ((uint64)$p1 == 0 || (*(uint64 *)$p1 & 0xffffffffff) != 0x746f6f72)
+    {
+        return;
+    }
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$n0 == 0)
+    {
+        return;
+    }
+    $w0 = *(uint64 *)$n0;
+    if ($w0 == 0x006372687361622e ||
+        ($w0 == 0x69685f687361622e && (*(uint64 *)($n0 + 8) & 0xffffffffffff) == 0x79726f7473))
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /root/%s\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($n0, 16));
     }
 }
 
-kprobe:do_sys_open
+kprobe:security_file_open
 {
-    $filename = str(arg1);
-    if ($filename == "/etc/ssh/ssh_host_rsa_key")
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
     {
-        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: %s%s\n",
-               comm,
-               pid,
-               uid,
-               (uint32)arg2,
-               $filename,
-               "");
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    $d4 = $d3->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 == $d3 || $d3 != $d4)
+    {
+        return;
+    }
+    $p2 = (uint8 *)$d2->d_name.name;
+    $p1 = (uint8 *)$d1->d_name.name;
+    if ((uint64)$p2 == 0 || (uint64)$p1 == 0)
+    {
+        return;
+    }
+    if ((*(uint64 *)$p2 & 0xffffffff) != 0x637465 ||
+        (*(uint64 *)$p1 & 0xffffffff) != 0x687373)
+    {
+        return;
+    }
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$n0 == 0)
+    {
+        return;
+    }
+    $w0 = *(uint64 *)$n0;
+    if (($w0 & 0xffffffffffffff) == 0x6173725f6469 ||
+        ($w0 & 0xffffffffffffff) == 0x6173645f6469 ||
+        ($w0 == 0x61736463655f6469 && *($n0 + 8) == 0) ||
+        ($w0 == 0x74736f685f687373 &&
+         ((*(uint64 *)($n0 + 8) == 0x79656b5f6173725f && *($n0 + 16) == 0) ||
+          (*(uint64 *)($n0 + 8) == 0x79656b5f6173645f && *($n0 + 16) == 0) ||
+          (*(uint64 *)($n0 + 8) == 0x6b5f61736463655f && (*(uint64 *)($n0 + 16) & 0xffffff) == 0x7965) ||
+          (*(uint64 *)($n0 + 8) == 0x393135353264655f && (*(uint64 *)($n0 + 16) & 0xffffffffff) == 0x79656b5f))))
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /etc/ssh/%s\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($n0, 24));
     }
 }
 
-kprobe:do_sys_open
+kprobe:security_file_open
 {
-    $filename = str(arg1);
-    if ($filename == "/etc/ssh/ssh_host_dsa_key")
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
     {
-        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: %s%s\n",
-               comm,
-               pid,
-               uid,
-               (uint32)arg2,
-               $filename,
-               "");
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 != $d3)
+    {
+        return;
+    }
+    $p1 = (uint8 *)$d1->d_name.name;
+    if ((uint64)$p1 == 0 || (*(uint64 *)$p1 & 0xffffffffff) != 0x6873732e)
+    {
+        return;
+    }
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$n0 == 0)
+    {
+        return;
+    }
+    $w0 = *(uint64 *)$n0;
+    if (($w0 & 0xffffffffffffff) == 0x6173725f6469 ||
+        ($w0 & 0xffffffffffffff) == 0x6173645f6469 ||
+        ($w0 == 0x61736463655f6469 && *($n0 + 8) == 0) ||
+        ($w0 == 0x35353264655f6469 && (*(uint64 *)($n0 + 8) & 0xffffff) == 0x3931) ||
+        ($w0 == 0x7a69726f68747561 && *(uint64 *)($n0 + 8) == 0x007379656b5f6465) ||
+        ($w0 & 0xffffffffffffff) == 0x6769666e6f63)
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /.ssh/%s\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($n0, 20));
     }
 }
 
-kprobe:do_sys_open
+kprobe:security_file_open
 {
-    $filename = str(arg1);
-    if ($filename == "/etc/ssh/ssh_host_ecdsa_key")
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
     {
-        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: %s%s\n",
-               comm,
-               pid,
-               uid,
-               (uint32)arg2,
-               $filename,
-               "");
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    $d4 = $d3->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 == $d3 || $d3 != $d4)
+    {
+        return;
+    }
+    $p1 = (uint8 *)$d1->d_name.name;
+    if ((uint64)$p1 == 0 || (*(uint64 *)$p1 & 0xffffffffff) != 0x6873732e)
+    {
+        return;
+    }
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$n0 == 0)
+    {
+        return;
+    }
+    $w0 = *(uint64 *)$n0;
+    if (($w0 & 0xffffffffffffff) == 0x6173725f6469 ||
+        ($w0 & 0xffffffffffffff) == 0x6173645f6469 ||
+        ($w0 == 0x61736463655f6469 && *($n0 + 8) == 0) ||
+        ($w0 == 0x35353264655f6469 && (*(uint64 *)($n0 + 8) & 0xffffff) == 0x3931) ||
+        ($w0 == 0x7a69726f68747561 && *(uint64 *)($n0 + 8) == 0x007379656b5f6465) ||
+        ($w0 & 0xffffffffffffff) == 0x6769666e6f63)
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /%s/.ssh/%s\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($d2->d_name.name, 24), str($n0, 20));
     }
 }
 
-kprobe:do_sys_open
+kprobe:security_file_open
 {
-    $filename = str(arg1);
-    if ($filename == "/etc/ssh/ssh_host_ed25519_key")
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
     {
-        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: %s%s\n",
-               comm,
-               pid,
-               uid,
-               (uint32)arg2,
-               $filename,
-               "");
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    $d4 = $d3->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 == $d3 || $d3 == $d4)
+    {
+        return;
+    }
+    $p1 = (uint8 *)$d1->d_name.name;
+    if ((uint64)$p1 == 0 || (*(uint64 *)$p1 & 0xffffffffff) != 0x6873732e)
+    {
+        return;
+    }
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$n0 == 0)
+    {
+        return;
+    }
+    $w0 = *(uint64 *)$n0;
+    if (($w0 & 0xffffffffffffff) == 0x6173725f6469 ||
+        ($w0 & 0xffffffffffffff) == 0x6173645f6469 ||
+        ($w0 == 0x61736463655f6469 && *($n0 + 8) == 0) ||
+        ($w0 == 0x35353264655f6469 && (*(uint64 *)($n0 + 8) & 0xffffff) == 0x3931) ||
+        ($w0 == 0x7a69726f68747561 && *(uint64 *)($n0 + 8) == 0x007379656b5f6465) ||
+        ($w0 & 0xffffffffffffff) == 0x6769666e6f63)
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /%s/%s/.ssh/%s\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($d3->d_name.name, 20), str($d2->d_name.name, 20), str($n0, 20));
     }
 }
 
-kprobe:do_sys_open
+kprobe:security_file_open
 {
-    $filename = str(arg1);
-    if ($filename == "/.ssh/id_rsa" ||
-        $filename == "/.ssh/id_dsa" ||
-        $filename == "/.ssh/authorized_keys" ||
-        $filename == "/.ssh/config")
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
     {
-        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: %s%s\n",
-               comm,
-               pid,
-               uid,
-               (uint32)arg2,
-               $filename,
-               "");
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic != PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    if ($d0 == $d1 || $d1 != $d2)
+    {
+        return;
+    }
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$n0 == 0)
+    {
+        return;
+    }
+    $w0 = *(uint64 *)$n0;
+    if ($w0 == 0x00656e696c646d63 ||
+        $w0 == 0x006e6f6973726576)
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /proc/%s\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($n0, 12));
     }
 }
 
-kprobe:do_sys_open
+kprobe:security_file_open
 {
-    $filename = str(arg1);
-    if ($filename == "/proc/sys/kernel/modules")
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
     {
-        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: %s%s\n",
-               comm,
-               pid,
-               uid,
-               (uint32)arg2,
-               $filename,
-               "");
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic != PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 != $d3)
+    {
+        return;
+    }
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$n0 != 0 && *(uint64 *)$n0 == 0x006e6f7269766e65)
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /proc/%s/environ\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($d1->d_name.name, 16));
     }
 }
 
-kprobe:do_sys_open
+kprobe:security_file_open
 {
-    $filename = str(arg1);
-    if ($filename == "/proc/cmdline" ||
-        $filename == "/proc/version" ||
-        $filename == "/.aws/credentials")
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
     {
-        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: %s%s\n",
-               comm,
-               pid,
-               uid,
-               (uint32)arg2,
-               $filename,
-               "");
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic != PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    $d4 = $d3->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 == $d3 || $d3 != $d4)
+    {
+        return;
+    }
+    $p2 = (uint8 *)$d2->d_name.name;
+    $p1 = (uint8 *)$d1->d_name.name;
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$p2 == 0 || (uint64)$p1 == 0 || (uint64)$n0 == 0)
+    {
+        return;
+    }
+    if ((*(uint64 *)$p2 & 0xffffffff) == 0x737973 &&
+        (*(uint64 *)$p1 & 0xffffffffffffff) == 0x6c656e72656b &&
+        *(uint64 *)$n0 == 0x0073656c75646f6d)
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /proc/sys/kernel/modules\n",
+               comm, pid, uid, (uint32)$file->f_flags);
     }
 }
 
-kprobe:do_sys_open
+kprobe:security_file_open
 {
-    $filename = str(arg1);
-    if ($filename == "/.docker/config.json" ||
-        $filename == "/var/log/auth.log" ||
-        $filename == "/var/log/secure")
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
     {
-        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: %s%s\n",
-               comm,
-               pid,
-               uid,
-               (uint32)arg2,
-               $filename,
-               "");
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 != $d3)
+    {
+        return;
+    }
+    $p1 = (uint8 *)$d1->d_name.name;
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$p1 == 0 || (uint64)$n0 == 0 || *$p1 != 46)
+    {
+        return;
+    }
+    $pw = *(uint64 *)$p1;
+    $w0 = *(uint64 *)$n0;
+    if ((($pw & 0xffffffffff) == 0x7377612e && $w0 == 0x69746e6564657263 && (*(uint64 *)($n0 + 8) & 0xffffffff) == 0x736c61) ||
+        (($pw & 0xffffffffffff) == 0x6562756b2e && ($w0 & 0xffffffffffffff) == 0x6769666e6f63) ||
+        ($pw == 0x0072656b636f642e && $w0 == 0x6a2e6769666e6f63 && (*(uint64 *)($n0 + 8) & 0xffffffff) == 0x6e6f73))
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /%s/%s\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($p1, 12), str($n0, 16));
     }
 }
 
-kprobe:do_sys_open
+kprobe:security_file_open
 {
-    $filename = str(arg1);
-    if ($filename == "/var/log/audit/audit.log")
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
     {
-        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: %s%s\n",
-               comm,
-               pid,
-               uid,
-               (uint32)arg2,
-               $filename,
-               "");
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    $d4 = $d3->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 == $d3 || $d3 != $d4)
+    {
+        return;
+    }
+    $p1 = (uint8 *)$d1->d_name.name;
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$p1 == 0 || (uint64)$n0 == 0 || *$p1 != 46)
+    {
+        return;
+    }
+    $pw = *(uint64 *)$p1;
+    $w0 = *(uint64 *)$n0;
+    if ((($pw & 0xffffffffff) == 0x7377612e && $w0 == 0x69746e6564657263 && (*(uint64 *)($n0 + 8) & 0xffffffff) == 0x736c61) ||
+        (($pw & 0xffffffffffff) == 0x6562756b2e && ($w0 & 0xffffffffffffff) == 0x6769666e6f63) ||
+        ($pw == 0x0072656b636f642e && $w0 == 0x6a2e6769666e6f63 && (*(uint64 *)($n0 + 8) & 0xffffffff) == 0x6e6f73))
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /%s/%s/%s\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($d2->d_name.name, 20), str($p1, 12), str($n0, 16));
+    }
+}
+
+kprobe:security_file_open
+{
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
+    {
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    $d4 = $d3->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 == $d3 || $d3 == $d4)
+    {
+        return;
+    }
+    $p1 = (uint8 *)$d1->d_name.name;
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$p1 == 0 || (uint64)$n0 == 0)
+    {
+        return;
+    }
+    if ((*(uint64 *)$p1 & 0xffffffffff) == 0x7377612e &&
+        *(uint64 *)$n0 == 0x69746e6564657263 &&
+        (*(uint64 *)($n0 + 8) & 0xffffffff) == 0x736c61)
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /%s/%s/.aws/credentials\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($d3->d_name.name, 24), str($d2->d_name.name, 24));
+    }
+}
+
+kprobe:security_file_open
+{
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
+    {
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    $d4 = $d3->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 == $d3 || $d3 == $d4)
+    {
+        return;
+    }
+    $p1 = (uint8 *)$d1->d_name.name;
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$p1 == 0 || (uint64)$n0 == 0)
+    {
+        return;
+    }
+    if ((*(uint64 *)$p1 & 0xffffffffffff) == 0x6562756b2e &&
+        (*(uint64 *)$n0 & 0xffffffffffffff) == 0x6769666e6f63)
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /%s/%s/.kube/config\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($d3->d_name.name, 24), str($d2->d_name.name, 24));
+    }
+}
+
+kprobe:security_file_open
+{
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
+    {
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    $d4 = $d3->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 == $d3 || $d3 == $d4)
+    {
+        return;
+    }
+    $p1 = (uint8 *)$d1->d_name.name;
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$p1 == 0 || (uint64)$n0 == 0)
+    {
+        return;
+    }
+    if (*(uint64 *)$p1 == 0x0072656b636f642e &&
+        *(uint64 *)$n0 == 0x6a2e6769666e6f63 &&
+        (*(uint64 *)($n0 + 8) & 0xffffffff) == 0x6e6f73)
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /%s/%s/.docker/config.json\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($d3->d_name.name, 24), str($d2->d_name.name, 24));
+    }
+}
+
+kprobe:security_file_open
+{
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
+    {
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    if ($d0 == $d1 || $d1 != $d2)
+    {
+        return;
+    }
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$n0 == 0 || *$n0 != 46)
+    {
+        return;
+    }
+    $w0 = *(uint64 *)$n0;
+    if (($w0 & 0xffffffffffffff) == 0x637274656e2e ||
+        $w0 == 0x006372697079702e ||
+        ($w0 & 0xffffffffffffff) == 0x63726d706e2e ||
+        ($w0 == 0x6572632d7469672e && *(uint64 *)($n0 + 8) == 0x736c6169746e6564 && *($n0 + 16) == 0))
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /%s\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($n0, 20));
+    }
+}
+
+kprobe:security_file_open
+{
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
+    {
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 != $d3)
+    {
+        return;
+    }
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$n0 == 0 || *$n0 != 46)
+    {
+        return;
+    }
+    $w0 = *(uint64 *)$n0;
+    if (($w0 & 0xffffffffffffff) == 0x637274656e2e ||
+        $w0 == 0x006372697079702e ||
+        ($w0 & 0xffffffffffffff) == 0x63726d706e2e ||
+        ($w0 == 0x6572632d7469672e && *(uint64 *)($n0 + 8) == 0x736c6169746e6564 && *($n0 + 16) == 0))
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /%s/%s\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($d1->d_name.name, 24), str($n0, 20));
+    }
+}
+
+kprobe:security_file_open
+{
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
+    {
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    $d4 = $d3->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 == $d3 || $d3 != $d4)
+    {
+        return;
+    }
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$n0 == 0 || *$n0 != 46)
+    {
+        return;
+    }
+    $w0 = *(uint64 *)$n0;
+    if (($w0 & 0xffffffffffffff) == 0x637274656e2e ||
+        $w0 == 0x006372697079702e ||
+        ($w0 & 0xffffffffffffff) == 0x63726d706e2e ||
+        ($w0 == 0x6572632d7469672e && *(uint64 *)($n0 + 8) == 0x736c6169746e6564 && *($n0 + 16) == 0))
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /%s/%s/%s\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($d2->d_name.name, 20), str($d1->d_name.name, 20), str($n0, 20));
+    }
+}
+
+kprobe:security_file_open
+{
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
+    {
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    $d4 = $d3->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 == $d3 || $d3 == $d4)
+    {
+        return;
+    }
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$n0 == 0 || (*(uint64 *)$n0 & 0xffffffffffffff) != 0x637274656e2e)
+    {
+        return;
+    }
+    printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /%s/%s/%s/.netrc\n",
+           comm, pid, uid, (uint32)$file->f_flags, str($d3->d_name.name, 20), str($d2->d_name.name, 20), str($d1->d_name.name, 20));
+}
+
+kprobe:security_file_open
+{
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
+    {
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    $d4 = $d3->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 == $d3 || $d3 == $d4)
+    {
+        return;
+    }
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$n0 == 0 || *(uint64 *)$n0 != 0x006372697079702e)
+    {
+        return;
+    }
+    printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /%s/%s/%s/.pypirc\n",
+           comm, pid, uid, (uint32)$file->f_flags, str($d3->d_name.name, 20), str($d2->d_name.name, 20), str($d1->d_name.name, 20));
+}
+
+kprobe:security_file_open
+{
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
+    {
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    $d4 = $d3->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 == $d3 || $d3 == $d4)
+    {
+        return;
+    }
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$n0 == 0 || (*(uint64 *)$n0 & 0xffffffffffffff) != 0x63726d706e2e)
+    {
+        return;
+    }
+    printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /%s/%s/%s/.npmrc\n",
+           comm, pid, uid, (uint32)$file->f_flags, str($d3->d_name.name, 20), str($d2->d_name.name, 20), str($d1->d_name.name, 20));
+}
+
+kprobe:security_file_open
+{
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
+    {
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    $d4 = $d3->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 == $d3 || $d3 == $d4)
+    {
+        return;
+    }
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$n0 == 0)
+    {
+        return;
+    }
+    if (*(uint64 *)$n0 == 0x6572632d7469672e &&
+        *(uint64 *)($n0 + 8) == 0x736c6169746e6564 &&
+        *($n0 + 16) == 0)
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /%s/%s/%s/.git-credentials\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($d3->d_name.name, 20), str($d2->d_name.name, 20), str($d1->d_name.name, 20));
+    }
+}
+
+kprobe:security_file_open
+{
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
+    {
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    $d4 = $d3->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 == $d3 || $d3 != $d4)
+    {
+        return;
+    }
+    $p2 = (uint8 *)$d2->d_name.name;
+    $p1 = (uint8 *)$d1->d_name.name;
+    if ((uint64)$p2 == 0 || (uint64)$p1 == 0)
+    {
+        return;
+    }
+    if ((*(uint64 *)$p2 & 0xffffffff) != 0x726176 ||
+        (*(uint64 *)$p1 & 0xffffffff) != 0x676f6c)
+    {
+        return;
+    }
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$n0 == 0)
+    {
+        return;
+    }
+    $w0 = *(uint64 *)$n0;
+    if (($w0 == 0x676f6c2e68747561 && *($n0 + 8) == 0) ||
+        ($w0 & 0xffffffffffffff) == 0x657275636573)
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /var/log/%s\n",
+               comm, pid, uid, (uint32)$file->f_flags, str($n0, 12));
+    }
+}
+
+kprobe:security_file_open
+{
+    $file = (struct file *)arg0;
+    $inode = $file->f_inode;
+    if ((uint64)$inode == 0 || ($inode->i_mode & S_IFMT) == S_IFDIR)
+    {
+        return;
+    }
+    $d0 = $file->f_path.dentry;
+    if ((uint64)$d0 == 0 || (uint64)$d0->d_sb == 0 || $d0->d_sb->s_magic == PROC_SUPER_MAGIC)
+    {
+        return;
+    }
+    $d1 = $d0->d_parent;
+    $d2 = $d1->d_parent;
+    $d3 = $d2->d_parent;
+    $d4 = $d3->d_parent;
+    if ($d0 == $d1 || $d1 == $d2 || $d2 == $d3 || $d3 == $d4 || $d4 != $d4->d_parent)
+    {
+        return;
+    }
+    $p3 = (uint8 *)$d3->d_name.name;
+    $p2 = (uint8 *)$d2->d_name.name;
+    $p1 = (uint8 *)$d1->d_name.name;
+    $n0 = (uint8 *)$d0->d_name.name;
+    if ((uint64)$p3 == 0 || (uint64)$p2 == 0 || (uint64)$p1 == 0 || (uint64)$n0 == 0)
+    {
+        return;
+    }
+    if ((*(uint64 *)$p3 & 0xffffffff) == 0x726176 &&
+        (*(uint64 *)$p2 & 0xffffffff) == 0x676f6c &&
+        (*(uint64 *)$p1 & 0xffffffffffff) == 0x7469647561 &&
+        *(uint64 *)$n0 == 0x6f6c2e7469647561 &&
+        (*(uint64 *)($n0 + 8) & 0xffff) == 0x67)
+    {
+        printf("COMM: %-16s PID: %-8d UID: %-8d FLAGS: 0x%-4x FILE: /var/log/audit/audit.log\n",
+               comm, pid, uid, (uint32)$file->f_flags);
     }
 }
 

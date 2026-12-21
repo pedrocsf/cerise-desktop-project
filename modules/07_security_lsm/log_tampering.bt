@@ -1,0 +1,17 @@
+#define O_WRONLY 1
+#define O_RDWR 2
+
+lsm:file_open
+{
+    $file = args->file;
+    $flags = (uint32)$file->f_flags;
+    if (($flags & (O_WRONLY | O_RDWR)) == 0)
+    {
+        return;
+    }
+    $target = path($file->f_path);
+    if (strncmp($target, "/var/log/", 9) == 0 || strncmp($target, "/var/adm/", 9) == 0)
+    {
+        printf("{\"e\":\"log_tamp\",\"c\":\"%s\",\"p\":%d,\"u\":%d,\"f\":\"%s\"}\n", comm, pid, uid, $target);
+    }
+}

@@ -1,7 +1,7 @@
 Fact Sheet: docker_socket_access
 Script Objective
 
-This detection monitors access to the Docker daemon Unix socket (/var/run/docker.sock), a highly sensitive control interface that exposes full Docker API functionality. Any entity with read/write access to this socket can effectively control the Docker daemon, which typically runs with root privileges on the host system.
+This detection monitors access to the Docker daemon Unix socket (`/var/run/docker.sock` and `/run/docker.sock`), a highly sensitive control interface that exposes full Docker API functionality. Any entity with read/write access to this socket can effectively control the Docker daemon, which typically runs with root privileges on the host system.
 
 If this socket is exposed to or accessible from within a container, it enables a well-known and severe security risk commonly referred to as a “container escape.” Through the Docker API, an attacker can:
 
@@ -15,11 +15,11 @@ Read or modify sensitive host files.
 
 Gain full root-level control of the host operating system.
 
-The objective of this script is to detect unauthorized, unexpected, or risky access patterns to the Docker socket, particularly those originating from containerized workloads or unprivileged host processes.
+The objective of this script is to detect unauthorized, unexpected, or risky access patterns to the Docker socket, particularly those originating from containerized workloads or unprivileged host processes. By hooking `security_socket_connect` in the kernel for `AF_UNIX` connections, the sensor monitors both `/var/run/docker.sock` and `/run/docker.sock` uniformly for both 64-bit and 32-bit processes regardless of syscall entry ABI.
 
 Anomaly Patterns
 
-Any process running inside a container attempting to open, read from, write to, or otherwise interact with /var/run/docker.sock.
+Any 64-bit or 32-bit process running inside a container attempting to connect to, read from, write to, or otherwise interact with `/var/run/docker.sock` or `/run/docker.sock`.
 
 Access attempts originating from application containers that are not explicitly designed for container orchestration or host management.
 

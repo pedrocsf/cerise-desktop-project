@@ -977,3 +977,346 @@ class SensorTamperAndAuthTests(unittest.TestCase):
         result = build_digest([LINE_FILE, json_line(self.TAMPER)])
         self.assertNotIn("auth_failures", result.stats)
         self.assertNotIn("TELEMETRY AUTHENTICATION", result.text)
+
+
+def net_conn_line(ip, port=443, flag="", fam=2, comm="curl", pid=1234, ppid=100, uid=1000):
+    payload = {"e": "net_conn", "c": comm, "p": pid, "pp": ppid, "u": uid, "fam": fam, "ip": ip, "port": port, "f": flag}
+    return "[ebpf:/dev/vport0p7] " + json.dumps(payload)
+
+
+def sensitive_file_line(path, flags_hex="0x8000", comm="cat", pid=4200, uid=1000):
+    return f"[ebpf:/dev/vport0p9] COMM: {comm:<16} PID: {pid:<8} UID: {uid:<8} FLAGS: {flags_hex} FILE: {path}"
+
+
+class NetConnEventTests(unittest.TestCase):
+    def test_ipv4_suspicious_loopback_has_only_suspicious_flag(self):
+        event = parse_event(net_conn_line("127.0.0.1", port=4444, flag="SUSPICIOUS", fam=2, comm="nc", pid=3321, ppid=3300, uid=0))
+        self.assertEqual(
+            (event.source, event.sensor, event.kind, event.comm, event.pid, event.ppid, event.uid),
+            ("ebpf", "network_suspicious", "suspicious_connect", "nc", 3321, 3300, 0),
+        )
+        self.assertEqual((event.target, event.dst_ip, event.dst_port), ("127.0.0.1:4444", "127.0.0.1", 4444))
+        self.assertEqual(event.flags, ("SUSPICIOUS",))
+        self.assertNotIn("EXTERNAL_DEST", event.flags)
+        self.assertEqual(event.detail, "")
+
+    def test_ipv4_global_gets_external_dest_without_duplication(self):
+        without_flag = parse_event(net_conn_line("1.1.1.1", port=443, flag="", fam=2))
+        with_external = parse_event(net_conn_line("1.1.1.1", port=443, flag="EXTERNAL_DEST", fam=2))
+        with_suspicious = parse_event(net_conn_line("1.1.1.1", port=4444, flag="SUSPICIOUS", fam=2))
+        self.assertEqual((without_flag.target, without_flag.flags), ("1.1.1.1:443", ("EXTERNAL_DEST",)))
+        self.assertEqual((with_external.target, with_external.flags), ("1.1.1.1:443", ("EXTERNAL_DEST",)))
+        self.assertEqual((with_suspicious.target, with_suspicious.flags), ("1.1.1.1:4444", ("SUSPICIOUS", "EXTERNAL_DEST")))
+
+    def test_ipv6_loopback_suspicious_uses_brackets_and_no_external_dest(self):
+        event = parse_event(net_conn_line("::1", port=4444, flag="SUSPICIOUS", fam=10, comm="nc"))
+        self.assertEqual((event.target, event.dst_ip, event.dst_port), ("[::1]:4444", "::1", 4444))
+        self.assertEqual(event.flags, ("SUSPICIOUS",))
+        self.assertNotIn("EXTERNAL_DEST", event.flags)
+
+    def test_ipv6_global_uses_brackets_and_external_dest(self):
+        explicit = parse_event(net_conn_line("2606:4700:4700::1111", port=443, flag="EXTERNAL_DEST", fam=10))
+        inferred = parse_event(net_conn_line("2606:4700:4700::1111", port=443, flag="", fam=10))
+        self.assertEqual(explicit.target, "[2606:4700:4700::1111]:443")
+        self.assertEqual(explicit.flags, ("EXTERNAL_DEST",))
+        self.assertEqual((explicit.dst_ip, explicit.dst_port), ("2606:4700:4700::1111", 443))
+        self.assertEqual((inferred.target, inferred.flags), ("[2606:4700:4700::1111]:443", ("EXTERNAL_DEST",)))
+
+    def test_missing_or_empty_ip_becomes_unparsed_and_missing_port_keeps_ip(self):
+        self.assertEqual(parse_event(json_line({"e": "net_conn", "c": "curl", "ip": "", "port": 443})).kind, "unparsed")
+        self.assertEqual(parse_event(json_line({"e": "net_conn", "c": "curl", "port": 443})).kind, "unparsed")
+        no_port_v4 = parse_event(json_line({"e": "net_conn", "c": "curl", "ip": "1.1.1.1"}))
+        no_port_v6 = parse_event(json_line({"e": "net_conn", "c": "curl", "ip": "::1", "f": "SUSPICIOUS"}))
+        self.assertEqual((no_port_v4.target, no_port_v4.dst_port, no_port_v4.flags), ("1.1.1.1", None, ("EXTERNAL_DEST",)))
+        self.assertEqual((no_port_v6.target, no_port_v6.dst_port, no_port_v6.flags), ("::1", None, ("SUSPICIOUS",)))
+
+    def test_legacy_network_suspicious_format_remains_compatible(self):
+        event = parse_event(LINE_NETWORK_SUSPICIOUS)
+        self.assertEqual((event.sensor, event.kind, event.target, event.flags), ("network_suspicious", "suspicious_connect", "203.*.*.*:4444", ("SUSPICIOUS",)))
+        result = build_digest([LINE_NETWORK_SUSPICIOUS])
+        self.assertIn("203.*.*.*:4444", result.text)
+
+    def test_digest_ranks_net_conn_as_severe_with_full_ip_and_port(self):
+        noise = [LINE_FILE.replace("PID: 1015", f"PID: {3000 + index}").replace("python3", "cat") for index in range(50)]
+        v4_line = net_conn_line("1.1.1.1", port=443, flag="EXTERNAL_DEST", fam=2, comm="curl")
+        v6_line = net_conn_line("2606:4700:4700::1111", port=443, flag="EXTERNAL_DEST", fam=10, comm="curl")
+        result = build_digest(noise + [v4_line, v6_line])
+        first = ranked_headlines(result.text)[0]
+        self.assertTrue(first.startswith("#1 network_suspicious/suspicious_connect"), first)
+        self.assertIn("comm=curl", first)
+        self.assertIn("flags=EXTERNAL_DEST", first)
+        self.assertNotIn("op=", first)
+        self.assertIn("1.1.1.1:443", result.text)
+        self.assertIn("[2606:4700:4700::1111]:443", result.text)
+
+    def test_digest_respects_baseline_for_net_conn(self):
+        known = net_conn_line("1.1.1.1", port=443, flag="EXTERNAL_DEST", fam=2, comm="curl", pid=1001)
+        repeated = net_conn_line("1.1.1.1", port=443, flag="EXTERNAL_DEST", fam=2, comm="curl", pid=2002)
+        unseen = net_conn_line("8.8.8.8", port=443, flag="EXTERNAL_DEST", fam=2, comm="curl", pid=2003)
+        profile = BaselineProfile.from_events([known])
+        baseline_only = build_digest([repeated], baseline=profile)
+        self.assertEqual((baseline_only.stats["in_baseline"], baseline_only.stats["baseline_groups"]), (1, 1))
+        self.assertIn("[baseline]", baseline_only.text)
+        self.assertIn("1.1.1.1:443", baseline_only.text)
+        mixed = build_digest([repeated, unseen], baseline=profile)
+        self.assertEqual((mixed.stats["in_baseline"], mixed.stats["baseline_groups"]), (1, 0))
+        self.assertIn("partly baseline: 1/2", mixed.text)
+        self.assertIn("8.8.8.8:443", mixed.text)
+
+
+class SensitiveFileStageOneTests(unittest.TestCase):
+    def test_new_sensitive_paths_and_hex_flags_parse(self):
+        cases = (
+            ("/home/cerise/.ssh/id_rsa", "0x8000", ("ACCESS_READ",)),
+            ("/home/cerise/.ssh/id_ed25519", "0x20000", ("ACCESS_READ",)),
+            ("/etc/gshadow", "0x8000", ("ACCESS_READ",)),
+            ("/etc/sudoers.d/cerise_repro", "0x8001", ("ACCESS_WRITE",)),
+            ("/etc/modules-load.d/cerise_repro.conf", "0x8241", ("ACCESS_WRITE", "O_CREAT", "O_TRUNC")),
+            ("/proc/1234/environ", "0x8000", ("ACCESS_READ",)),
+            ("/home/cerise/.aws/credentials", "0x8000", ("ACCESS_READ",)),
+            ("/home/cerise/.kube/config", "0x8000", ("ACCESS_READ",)),
+            ("/home/cerise/.docker/config.json", "0x8000", ("ACCESS_READ",)),
+        )
+        for path, flags_hex, expected_flags in cases:
+            with self.subTest(path=path, flags_hex=flags_hex):
+                event = parse_event(sensitive_file_line(path, flags_hex=flags_hex))
+                self.assertEqual((event.sensor, event.kind, event.target, event.flags), ("sensitive_file", "file_open", path, expected_flags))
+
+    def test_proc_environ_normalizes_pid_for_baseline(self):
+        first = sensitive_file_line("/proc/1234/environ", flags_hex="0x8000", comm="ps", pid=500)
+        second = sensitive_file_line("/proc/9876/environ", flags_hex="0x8000", comm="ps", pid=501)
+        signature = digest_module.event_signature(parse_event(first))
+        self.assertIn("/proc/<pid>/environ", signature)
+        self.assertEqual(signature, digest_module.event_signature(parse_event(second)))
+        profile = BaselineProfile.from_events([first])
+        result = build_digest([second], baseline=profile)
+        self.assertEqual((result.stats["in_baseline"], result.stats["baseline_groups"]), (1, 1))
+
+    def test_stage_one_sensitive_writes_rank_above_reads_in_digest(self):
+        ssh_reads = [sensitive_file_line("/home/cerise/.ssh/id_ed25519", flags_hex="0x8000", comm="cat", pid=100 + index) for index in range(20)]
+        module_write = sensitive_file_line("/etc/modules-load.d/x.conf", flags_hex="0x8241", comm="sh", pid=900, uid=0)
+        result = build_digest(ssh_reads + [module_write])
+        first = ranked_headlines(result.text)[0]
+        self.assertIn("sensitive_file/file_open comm=sh uid=0 flags=ACCESS_WRITE O_CREAT O_TRUNC", first)
+        self.assertIn("/etc/modules-load.d/x.conf", result.text)
+        self.assertIn("/home/cerise/.ssh/id_ed25519", result.text)
+
+
+def net_listen_line(port=4444, comm="nc", pid=123, ppid=100, uid=1000, fam=2):
+    payload = {"e": "net_listen", "c": comm, "p": pid, "pp": ppid, "u": uid, "fam": fam, "port": port}
+    return "[ebpf:/dev/vport0p7] " + json.dumps(payload)
+
+
+def mem_exec_line(op="mprotect", comm="prog", pid=123, ppid=100, uid=1000):
+    payload = {"e": "mem_exec", "c": comm, "p": pid, "pp": ppid, "u": uid, "op": op}
+    return "[ebpf:/dev/vport0p4] " + json.dumps(payload)
+
+
+def dns_proc_line(src_port=42110, comm="nslookup", pid=2150, uid=1000):
+    payload = {"e": "dns_proc", "c": comm, "p": pid, "u": uid, "sp": src_port}
+    return "[ebpf:/dev/vport0p7] " + json.dumps(payload)
+
+
+def chmod_agg_line(count=999, first="/tmp/a", last="/tmp/z", comm="enc", pid=123, ppid=100, uid=0):
+    payload = {"e": "chmod_agg", "c": comm, "p": pid, "pp": ppid, "u": uid, "n": count, "first": first, "last": last}
+    return "[ebpf:/dev/vport0p10] " + json.dumps(payload)
+
+
+class NetListenAndMemExecTests(unittest.TestCase):
+    def test_net_listen_parses_expected_fields(self):
+        event = parse_event(net_listen_line(port=4444, comm="nc", pid=123, ppid=100, uid=1000))
+        self.assertEqual(
+            (event.source, event.sensor, event.kind, event.comm, event.pid, event.ppid, event.uid),
+            ("ebpf", "network_suspicious", "net_listen", "nc", 123, 100, 1000),
+        )
+        self.assertEqual((event.target, event.flags, event.dst_port), ("tcp:4444", ("TCP_LISTEN",), 4444))
+
+    def test_net_listen_without_port_leaves_target_empty(self):
+        event = parse_event(json_line({"e": "net_listen", "c": "sshd", "p": 800, "u": 0}))
+        self.assertEqual((event.kind, event.target, event.dst_port, event.flags), ("net_listen", "", None, ("TCP_LISTEN",)))
+
+    def test_net_listen_and_mem_exec_are_not_severe(self):
+        self.assertNotIn("net_listen", digest_module.SEVERE_KINDS)
+        self.assertNotIn("TCP_LISTEN", digest_module.SEVERE_FLAGS)
+        self.assertNotIn("mem_exec", digest_module.SEVERE_KINDS)
+
+    def test_mem_exec_parses_mprotect_and_mmap_rwx(self):
+        for op in ("mprotect", "mmap_rwx"):
+            with self.subTest(op=op):
+                event = parse_event(mem_exec_line(op=op, comm="jit_app", pid=555, ppid=500, uid=1000))
+                self.assertEqual(
+                    (event.source, event.sensor, event.kind, event.comm, event.pid, event.ppid, event.uid),
+                    ("ebpf", "fileless", "mem_exec", "jit_app", 555, 500, 1000),
+                )
+                self.assertEqual((event.target, event.detail, event.flags), (op, op, ()))
+
+    def test_net_listen_and_mem_exec_rank_below_severe_and_split_by_op(self):
+        lines = (
+            [net_listen_line(port=8080, comm="python3")] * 10
+            + [mem_exec_line(op="mprotect", comm="browser")] * 8
+            + [mem_exec_line(op="mmap_rwx", comm="browser")] * 5
+            + [LINE_SHELL]
+        )
+        result = build_digest(lines)
+        headlines = ranked_headlines(result.text)
+        self.assertEqual(result.stats["groups"], 4)
+        self.assertTrue(headlines[0].startswith("#1 suspicious_exec/exec"))
+        self.assertIn("network_suspicious/net_listen", headlines[1])
+        self.assertIn("flags=TCP_LISTEN", headlines[1])
+        self.assertIn("tcp:8080", result.text)
+        self.assertIn("fileless/mem_exec", headlines[2])
+        self.assertIn("op=mprotect", headlines[2])
+        self.assertIn("fileless/mem_exec", headlines[3])
+        self.assertIn("op=mmap_rwx", headlines[3])
+
+
+class DnsProcessAttributionTests(unittest.TestCase):
+    def test_dns_proc_parses_and_is_control_noise(self):
+        event = parse_event(dns_proc_line(src_port=42110, comm="nslookup", pid=2150, uid=1000))
+        self.assertEqual(
+            (event.source, event.sensor, event.kind, event.comm, event.pid, event.uid, event.src_port),
+            ("ebpf", "network_suspicious", "dns_proc", "nslookup", 2150, 1000, 42110),
+        )
+        self.assertTrue(is_control_noise(event))
+
+    def test_invalid_dns_proc_becomes_unparsed(self):
+        for payload in (
+            {"e": "dns_proc", "c": "", "p": 2150, "u": 1000, "sp": 42110},
+            {"e": "dns_proc", "p": 2150, "u": 1000, "sp": 42110},
+            {"e": "dns_proc", "c": "nslookup", "p": 2150, "u": 1000, "sp": 0},
+            {"e": "dns_proc", "c": "nslookup", "p": 2150, "u": 1000, "sp": -5},
+            {"e": "dns_proc", "c": "nslookup", "p": 2150, "u": 1000},
+            {"e": "dns_proc", "c": "nslookup", "p": 2150, "u": 1000, "sp": "bad"},
+        ):
+            with self.subTest(payload=payload):
+                self.assertEqual(parse_event(json_line(payload)).kind, "unparsed")
+
+    def test_dns_proc_correlates_resolved_query_to_real_process_and_pid(self):
+        dns_line = network_line(
+            "127.0.0.1", "127.0.0.53", "UDP", 42110, 53, RESOLVED_PROCESS, "cerise-dns-repro.invalid", "outbound",
+        )
+        proc_line = dns_proc_line(src_port=42110, comm="nslookup", pid=2150, uid=1000)
+        result = build_digest([proc_line, dns_line])
+        headlines = ranked_headlines(result.text)
+        self.assertEqual(result.stats["groups"], 1)
+        self.assertEqual(result.stats["control_noise"], 1)
+        self.assertEqual(len(headlines), 1)
+        self.assertIn("network/dns_query cerise-dns-repro.invalid", headlines[0])
+        self.assertIn("proc=nslookup", headlines[0])
+        self.assertIn("pid=2150", headlines[0])
+        self.assertNotIn("systemd-resolved", headlines[0])
+        self.assertNotIn("cmdline=", headlines[0])
+        self.assertNotIn("dns_proc", result.text)
+
+    def test_dns_query_with_multiple_pids_lists_them(self):
+        lines = [
+            dns_proc_line(src_port=42110, comm="nslookup", pid=2150, uid=1000),
+            dns_proc_line(src_port=42111, comm="nslookup", pid=2151, uid=1000),
+            network_line("127.0.0.1", "127.0.0.53", "UDP", 42110, 53, RESOLVED_PROCESS, "test.invalid", "outbound"),
+            network_line("127.0.0.1", "127.0.0.53", "UDP", 42111, 53, RESOLVED_PROCESS, "test.invalid", "outbound"),
+        ]
+        result = build_digest(lines)
+        headline = ranked_headlines(result.text)[0]
+        self.assertIn("proc=nslookup", headline)
+        self.assertIn("pids=2150,2151", headline)
+        self.assertIn("count=2", headline)
+
+    def test_dns_proc_from_systemd_resolved_is_ignored(self):
+        for comm in ("systemd-resolved", "systemd-resolve"):
+            with self.subTest(comm=comm):
+                lines = [
+                    dns_proc_line(src_port=42110, comm=comm, pid=727, uid=101),
+                    network_line("127.0.0.1", "127.0.0.53", "UDP", 42110, 53, RESOLVED_PROCESS, "keep.invalid", "outbound"),
+                ]
+                result = build_digest(lines)
+                headline = ranked_headlines(result.text)[0]
+                self.assertIn("proc=systemd-resolved", headline)
+                self.assertIn("pid=727", headline)
+
+    def test_dns_proc_baseline_correlates_and_does_not_leak_control_event(self):
+        dns_line = network_line(
+            "127.0.0.1", "127.0.0.53", "UDP", 42110, 53, RESOLVED_PROCESS, "periodic.example.org", "outbound",
+        )
+        proc_line = dns_proc_line(src_port=42110, comm="nslookup", pid=2150, uid=1000)
+        only_proc = BaselineProfile.from_events([proc_line])
+        self.assertEqual(len(only_proc), 0)
+        profile = BaselineProfile.from_events([proc_line, dns_line])
+        self.assertEqual(len(profile), 1)
+        later_proc = dns_proc_line(src_port=45000, comm="nslookup", pid=3300, uid=1000)
+        later_dns = network_line(
+            "127.0.0.1", "127.0.0.53", "UDP", 45000, 53, RESOLVED_PROCESS, "periodic.example.org", "outbound",
+        )
+        matched = build_digest([later_proc, later_dns], baseline=profile)
+        self.assertEqual((matched.stats["in_baseline"], matched.stats["baseline_groups"]), (1, 1))
+        other_proc = dns_proc_line(src_port=45001, comm="curl", pid=3301, uid=1000)
+        other_dns = network_line(
+            "127.0.0.1", "127.0.0.53", "UDP", 45001, 53, RESOLVED_PROCESS, "periodic.example.org", "outbound",
+        )
+        unmatched = build_digest([other_proc, other_dns], baseline=profile)
+        self.assertEqual((unmatched.stats["in_baseline"], unmatched.stats["baseline_groups"]), (0, 0))
+        self.assertIn("proc=curl", ranked_headlines(unmatched.text)[0])
+
+
+class ChmodAggTests(unittest.TestCase):
+    def test_chmod_agg_parses_count_and_first_last_targets(self):
+        event = parse_event(chmod_agg_line(count=999, first="/tmp/a", last="/tmp/z", comm="enc", pid=123, ppid=100, uid=0))
+        self.assertEqual(
+            (event.source, event.sensor, event.kind, event.comm, event.pid, event.ppid, event.uid),
+            ("ebpf", "suspicious_exec", "chmod", "enc", 123, 100, 0),
+        )
+        self.assertEqual((event.target, event.extra_target, event.count), ("/tmp/a", "/tmp/z", 999))
+        self.assertEqual((event.flags, event.detail), (("CHMOD_CALLED",), ""))
+
+    def test_chmod_agg_invalid_count_becomes_unparsed(self):
+        for value in (None, 0, -5, "bad"):
+            with self.subTest(value=value):
+                payload = {"e": "chmod_agg", "c": "enc", "p": 123, "u": 0, "n": value, "first": "/tmp/a", "last": "/tmp/z"}
+                self.assertEqual(parse_event(json_line(payload)).kind, "unparsed")
+
+    def test_initial_chmod_and_chmod_agg_merge_without_double_counting(self):
+        first_line = (
+            "[ebpf:/dev/vport0p10] TIME: 19:41:17  COMM: enc              PID: 123      PPID: 100      "
+            "UID: 0      PATH: /tmp/a FLAGS: [CHMOD_CALLED]"
+        )
+        agg_line = chmod_agg_line(count=999, first="/tmp/a", last="/tmp/z", comm="enc", pid=123, ppid=100, uid=0)
+        result = build_digest([first_line, agg_line])
+        headlines = ranked_headlines(result.text)
+        self.assertEqual(result.stats["groups"], 1)
+        self.assertEqual(result.stats["groups_shown"], 1)
+        self.assertTrue(headlines[0].startswith("#1 suspicious_exec/chmod comm=enc uid=0 flags=CHMOD_CALLED"))
+        self.assertIn("count=1000", headlines[0])
+        self.assertIn("/tmp/a", result.text)
+        self.assertIn("/tmp/z", result.text)
+
+    def test_chmod_agg_same_first_and_last_does_not_duplicate_target(self):
+        agg_line = chmod_agg_line(count=500, first="/tmp/same", last="/tmp/same", comm="enc", pid=123, ppid=100, uid=0)
+        result = build_digest([agg_line])
+        self.assertIn("count=500", ranked_headlines(result.text)[0])
+        self.assertIn("targets (1 distinct): /tmp/same", result.text)
+        self.assertNotIn("/tmp/same(2)", result.text)
+
+
+class NetworkSupervisorTelemetryTests(unittest.TestCase):
+    def test_network_supervisor_heartbeat_and_auth_fail_parse_and_track(self):
+        hb0 = '[network] {"e":"hb","s":"network_supervisor","q":0,"a":1}'
+        hb1 = '[network] {"e":"hb","s":"network_supervisor","q":1,"a":0}'
+        auth_err = '[network] {"e":"auth_fail","why":"bad_mac","n":2}'
+        mode_banner = "[network] authenticated mode"
+        ebpf_mode_banner = "[ebpf] legacy mode"
+
+        self.assertEqual(parse_event(mode_banner).kind, "banner")
+        self.assertEqual(parse_event(ebpf_mode_banner).kind, "banner")
+        self.assertTrue(is_control_noise(parse_event(hb0)))
+
+        result = build_digest(
+            [mode_banner, ebpf_mode_banner, hb0, hb1, auth_err],
+            expected_sensors=("network_supervisor", "log_tampering"),
+        )
+        self.assertEqual(result.stats["unparsed"], 0)
+        self.assertEqual(result.stats["heartbeat_sensors"], ["network_supervisor"])
+        self.assertEqual(result.stats["silent_sensors"], ["log_tampering"])
+        self.assertTrue(result.stats["sensor_health"]["network_supervisor"]["dead"])
+        self.assertEqual(result.stats["auth_failures"], 2)
+        self.assertIn("SENSOR DEAD", result.text)
+        self.assertIn("network_supervisor", result.text)
+        self.assertIn("TELEMETRY AUTHENTICATION WARNING: 2 telemetry frame(s)", result.text)

@@ -119,6 +119,29 @@ static void test_smbios_short_length(void)
     CHECK(fa_find_smbios_structure(table, sizeof(table), 11, &structure, &structure_len) == FA_ERR_FORMAT);
 }
 
+static void test_smbios_key_with_lockdown_flag(void)
+{
+    static const unsigned char table[] = {
+        11, 5, 2, 0, 2,
+        'c', 'e', 'r', 'i', 's', 'e', 'k', 'e', 'y', '=',
+        '0', '0', '1', '1', '2', '2', '3', '3', '4', '4', '5', '5', '6', '6', '7', '7',
+        '8', '8', '9', '9', 'a', 'a', 'b', 'b', 'c', 'c', 'd', 'd', 'e', 'e', 'f', 'f', 0,
+        'c', 'e', 'r', 'i', 's', 'e', 'm', 'o', 'd', 'l', 'o', 'c', 'k', '=', '1', 0, 0,
+        127, 4, 3, 0, 0, 0
+    };
+    const unsigned char *structure = NULL;
+    size_t structure_len = 0;
+    char key_hex[FA_SESSION_KEY_HEX_LEN + 1];
+    char lock_val[8];
+    fa_keys derived;
+    CHECK(fa_find_smbios_structure(table, sizeof(table), 11, &structure, &structure_len) == FA_OK);
+    CHECK(fa_parse_dmi_type11(structure, structure_len, "cerisekey", key_hex, sizeof(key_hex)) == FA_OK);
+    CHECK(strcmp(key_hex, KEY_HEX) == 0);
+    CHECK(fa_derive_keys(key_hex, &derived) == FA_OK);
+    CHECK(fa_parse_dmi_type11(structure, structure_len, "cerisemodlock", lock_val, sizeof(lock_val)) == FA_OK);
+    CHECK(strcmp(lock_val, "1") == 0);
+}
+
 int main(void)
 {
     test_round_trip();
@@ -129,6 +152,7 @@ int main(void)
     test_smbios_find();
     test_smbios_truncated();
     test_smbios_short_length();
+    test_smbios_key_with_lockdown_flag();
     puts("all tests passed");
     return 0;
 }

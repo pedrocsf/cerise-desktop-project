@@ -992,9 +992,9 @@
           <button id="export-zip-btn" onclick="exportBatches()" style="background:none;border:1px solid var(--border);color:var(--text);padding:4px 12px;border-radius:var(--pill);font-size:11px;cursor:pointer;font-family:var(--font-sans);transition:border-color .2s" onmouseover="this.style.borderColor='var(--accent)'" onmouseout="this.style.borderColor='var(--border)'">⬇ Export ZIP</button>
         </div>
         <div class="final-report-box" id="final-report-box">
-          <div class="final-report-meta" id="final-report-meta">Consolidated Report: loading...</div>
+          <div class="final-report-meta" id="final-report-meta">Session Report: loading...</div>
           <div class="final-report-controls">
-            <button class="report-btn report-btn-primary" id="final-report-gen-btn" onclick="generateFinalReport()">Final Report</button>
+            <button class="report-btn report-btn-primary" id="final-report-gen-btn" onclick="generateFinalReport()">Session Report</button>
             <label class="final-report-toggle" title="Include LLM narrative synthesis across suspicious/threat batches">
               <input type="checkbox" id="final-report-use-llm" checked> LLM synthesis
             </label>
@@ -1535,7 +1535,7 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
         ['user', "Why wasn't this blocked by sudo policies?"],
         ['bot', "It never touched sudo. The escalation called setresuid() directly from a process with a suid-root helper binary (/tmp/.X11-unix/.cache/upd8r) planted ahead of time. sudo policy and auditd rules keyed on sudo/su invocations won't see this; you'd need syscall-level monitoring, which is exactly what flagged it here, or restrict execution from world-writable directories like /tmp."],
         ['user', 'What happened in Batch #10 with WTEpZSFwgb, and can I export a report?'],
-        ['bot', "WTEpZSFwgb (PID 2074) is a statically linked 32-bit Go ELF binary of Ransomware.Rex that was made executable with chmod and launched from /tmp/rex_box, where it tried to discover the host's public IP via ipinfo.io, ipv4.icanhazip.com, and www.trackip.net. Even though those lookups went through 127.0.0.53, the dns_proc sensor attributed them directly to PID 2074, resulting in a THREAT verdict with severity 4 (capped because the VM was network-isolated). To export the full report, open Batch #10 (or any completed analysis) and use PDF Report, Preview, or LaTeX (.tex) in the header."],
+        ['bot', "WTEpZSFwgb (PID 2074) is a statically linked 32-bit Go ELF binary of Ransomware.Rex that was made executable with chmod and launched from /tmp/rex_box, where it tried to discover the host's public IP via ipinfo.io, ipv4.icanhazip.com, and www.trackip.net. Even though those lookups went through 127.0.0.53, the dns_proc sensor attributed them directly to PID 2074, resulting in a THREAT verdict with severity 4 (capped because the VM was network-isolated). To export the full report, open Batch #10 (or any completed analysis) and use Batch Report (PDF), Preview, or LaTeX (.tex) in the header."],
       ];
       chatMessages.innerHTML = '';
       exchanges.forEach(([role, text]) => {
@@ -1913,7 +1913,7 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
 
     function renderReportActions(batch, kind) {
       if (!batch || batch.status !== 'complete') return '';
-      return `<div class="report-actions"><button class="report-btn report-btn-primary" id="report-pdf-btn-${kind}-${batch.id}" onclick="downloadAnalysisReport('${kind}', ${batch.id}, 'pdf')">PDF Report</button><button class="report-btn" id="report-preview-btn-${kind}-${batch.id}" onclick="previewAnalysisReport('${kind}', ${batch.id})">Preview</button><button class="report-btn" id="report-tex-btn-${kind}-${batch.id}" onclick="downloadAnalysisReport('${kind}', ${batch.id}, 'tex')">LaTeX (.tex)</button></div><div class="report-error" id="report-err-${kind}-${batch.id}"></div>`;
+      return `<div class="report-actions"><button class="report-btn report-btn-primary" id="report-pdf-btn-${kind}-${batch.id}" onclick="downloadAnalysisReport('${kind}', ${batch.id}, 'pdf')">Batch Report (PDF)</button><button class="report-btn" id="report-preview-btn-${kind}-${batch.id}" onclick="previewAnalysisReport('${kind}', ${batch.id})">Preview</button><button class="report-btn" id="report-tex-btn-${kind}-${batch.id}" onclick="downloadAnalysisReport('${kind}', ${batch.id}, 'tex')">LaTeX (.tex)</button></div><div class="report-error" id="report-err-${kind}-${batch.id}"></div>`;
     }
 
     function updateReportActions(kind, batch) {
@@ -1931,7 +1931,7 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
         const asciiMatch = disposition.match(/filename\s*=\s*"?([^";\r\n]+)"?/i);
         if (asciiMatch && asciiMatch[1]) return asciiMatch[1].trim();
       }
-      return `maltrace_${kind}_${String(id).padStart(4, '0')}.${fmt}`;
+      return `maltrace_${kind}_report_${String(id).padStart(4, '0')}.${fmt}`;
     }
 
     async function downloadAnalysisReport(kind, id, fmt) {
@@ -2005,11 +2005,11 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
         const staleHtml = st.stale ? ' <span class="final-report-stale">· Outdated (new batches)</span>' : '';
         statusSuffix = `${clsText}${staleHtml}`;
       }
-      metaEl.innerHTML = `Final Report: ${escapeHtml(countLine)}${statusSuffix}`;
+      metaEl.innerHTML = `Session Report: ${escapeHtml(countLine)}${statusSuffix}`;
 
       const generating = st && st.status === 'generating';
       genBtn.disabled = generating || counts.total_complete === 0;
-      genBtn.textContent = generating ? 'Generating...' : (st && st.status === 'ready' && st.stale ? 'Regenerate Final' : 'Final Report');
+      genBtn.textContent = generating ? 'Generating...' : (st && st.status === 'ready' && st.stale ? 'Regenerate Session' : 'Session Report');
 
       errEl.textContent = (st && st.status === 'error' && st.error) ? st.error : '';
 
@@ -2042,7 +2042,7 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
         }
         renderFinalReportStatus(data);
       } catch (err) {
-        if (errEl) errEl.textContent = (err && err.message) ? err.message : 'Failed to trigger final report';
+        if (errEl) errEl.textContent = (err && err.message) ? err.message : 'Failed to trigger session report';
       }
     }
 
@@ -2069,7 +2069,7 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
           return;
         }
         const blob = await r.blob();
-        const filename = extractReportFilename(r.headers.get('Content-Disposition'), 'final', 0, fmt) || `maltrace_final_report.${fmt}`;
+        const filename = extractReportFilename(r.headers.get('Content-Disposition'), 'final', 0, fmt) || `maltrace_session_report.${fmt}`;
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -2079,7 +2079,7 @@ MiB Swap:   2048.0 total,      0.0 free,   2048.0 used,    112.4 avail Mem
         document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       } catch (err) {
-        if (errEl) errEl.textContent = (err && err.message) ? err.message : 'Failed to download final report';
+        if (errEl) errEl.textContent = (err && err.message) ? err.message : 'Failed to download session report';
       } finally {
         if (btn) {
           btn.disabled = false;

@@ -12,14 +12,40 @@
 #include <errno.h>
 #include <sys/types.h>
 #include <sys/select.h>
+#include <poll.h>
 #include <time.h>
+#include "frame_auth.h"
 
 #define SUPERVISOR_SCRIPT_PATH "./supervisor/supervisor.py"
+#define SUPERVISOR_SENSOR_NAME "network_supervisor"
 #define PORT_PREFIX "/dev/vport0p"
 #define PORT_MIN 1
 #define PORT_MAX 20
+#define MAX_EVENT_SIZE FA_MAX_PLAIN_BYTES
+#define PIPE_CHUNK_SIZE 4096
+#define HEARTBEAT_INTERVAL_SECONDS 5
+#define HEARTBEAT_MESSAGE_MAX 160
+#define HEARTBEAT_FORMAT "{\"e\":\"hb\",\"s\":\"%s\",\"q\":%u,\"a\":%d}\n"
+#define DMI_TYPE11_PATH "/sys/firmware/dmi/tables/DMI"
+#define DMI_RAW_MAX_BYTES 65536
+#define SMBIOS_TYPE_OEM_STRINGS 11
+#define SESSION_KEY_NAME "cerisekey"
+#define FRAME_OVERHEAD_MARGIN 128
+#define FRAME_BUFFER_SIZE (MAX_EVENT_SIZE + FRAME_OVERHEAD_MARGIN)
+#define NANOSECONDS_PER_SECOND 1000000000ULL
+#define WRITE_TIMEOUT_MS 5000L
+#define SELECT_POLL_USEC 200000
 
-int find_available_port(char *out_path, size_t out_size)
+static const uint8_t key[] = {'C', 'E', 'R', 'I', 'S', 'E', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static const uint8_t iv[] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f};
+
+static pid_t supervisor_pid = -1;
+static fa_keys session_keys;
+static int authenticated_mode = 0;
+static uint64_t last_frame_counter = 0;
+static unsigned char dmi_table_buffer[DMI_RAW_MAX_BYTES + 1];
+
+static int find_available_port(char *out_path, size_t out_size)
 {
     for (int i = PORT_MIN; i <= PORT_MAX; i++)
     {
@@ -36,20 +62,15 @@ int find_available_port(char *out_path, size_t out_size)
     return -1;
 }
 
-static const uint8_t key[] = {'C', 'E', 'R', 'I', 'S', 'E', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-static const uint8_t iv[] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f};
-
-static pid_t supervisor_pid = -1;
-
-void handle_openssl_errors(void)
+static void handle_openssl_errors(void)
 {
     fprintf(stderr, "OpenSSL Error:\n");
     ERR_print_errors_fp(stderr);
     exit(EXIT_FAILURE);
 }
 
-int encrypt(unsigned char *plaintext, int plaintext_len, const unsigned char *key,
-            const unsigned char *iv, unsigned char *ciphertext)
+static int encrypt_legacy(unsigned char *plaintext, int plaintext_len, const unsigned char *aes_key,
+                          const unsigned char *aes_iv, unsigned char *ciphertext)
 {
     EVP_CIPHER_CTX *ctx;
     int len;
@@ -58,7 +79,7 @@ int encrypt(unsigned char *plaintext, int plaintext_len, const unsigned char *ke
     if (!(ctx = EVP_CIPHER_CTX_new()))
         handle_openssl_errors();
 
-    if (1 != EVP_EncryptInit_ex(ctx, EVP_aes_128_cbc(), NULL, key, iv))
+    if (1 != EVP_EncryptInit_ex(ctx, EVP_aes_128_cbc(), NULL, aes_key, aes_iv))
         handle_openssl_errors();
 
     if (1 != EVP_EncryptUpdate(ctx, ciphertext, &len, plaintext, plaintext_len))
@@ -70,16 +91,14 @@ int encrypt(unsigned char *plaintext, int plaintext_len, const unsigned char *ke
     ciphertext_len += len;
 
     EVP_CIPHER_CTX_free(ctx);
-
     return ciphertext_len;
 }
 
-ssize_t write_exact(int fd, const void *buf, size_t count)
+static ssize_t write_exact(int fd, const void *buf, size_t count)
 {
     size_t bytes_written_total = 0;
     struct timespec start_ts;
     struct timespec now_ts;
-    const long timeout_ms = 5000;
 
     clock_gettime(CLOCK_MONOTONIC, &start_ts);
 
@@ -88,7 +107,7 @@ ssize_t write_exact(int fd, const void *buf, size_t count)
         clock_gettime(CLOCK_MONOTONIC, &now_ts);
         long elapsed_ms = (now_ts.tv_sec - start_ts.tv_sec) * 1000L +
                           (now_ts.tv_nsec - start_ts.tv_nsec) / 1000000L;
-        if (elapsed_ms >= timeout_ms)
+        if (elapsed_ms >= WRITE_TIMEOUT_MS)
         {
             return (ssize_t)bytes_written_total;
         }
@@ -99,38 +118,28 @@ ssize_t write_exact(int fd, const void *buf, size_t count)
 
         struct timeval tv;
         tv.tv_sec = 0;
-        tv.tv_usec = 200000;
+        tv.tv_usec = SELECT_POLL_USEC;
 
         int ready = select(fd + 1, NULL, &wfds, NULL, &tv);
         if (ready < 0)
         {
             if (errno == EINTR)
-            {
                 continue;
-            }
             return -1;
         }
         if (ready == 0)
-        {
             continue;
-        }
 
         ssize_t bytes_written_now = write(fd, (const char *)buf + bytes_written_total, count - bytes_written_total);
         if (bytes_written_now < 0)
         {
-            if (errno == EINTR)
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
                 continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
-            {
-                continue;
-            }
             return -1;
         }
         if (bytes_written_now == 0)
-        {
             continue;
-        }
-        bytes_written_total += bytes_written_now;
+        bytes_written_total += (size_t)bytes_written_now;
     }
 
     return (ssize_t)bytes_written_total;
@@ -165,7 +174,6 @@ static FILE *execute_command_and_get_pipe(const char *file, char *const argv[], 
         }
 
         close(pipefd[0]);
-
         dup2(pipefd[1], STDOUT_FILENO);
         dup2(pipefd[1], STDERR_FILENO);
 
@@ -177,31 +185,176 @@ static FILE *execute_command_and_get_pipe(const char *file, char *const argv[], 
         }
 
         close(pipefd[1]);
-
         execvp(file, argv);
-
         perror("execvp");
         exit(127);
     }
-    else
-    {
-        close(pipefd[1]);
-        *child_pid_out = pid;
 
-        FILE *stream = fdopen(pipefd[0], "r");
-        if (stream == NULL)
-        {
-            perror("fdopen");
-            close(pipefd[0]);
-            kill(pid, SIGKILL);
-            waitpid(pid, NULL, 0);
-            return NULL;
-        }
-        return stream;
+    close(pipefd[1]);
+    *child_pid_out = pid;
+
+    FILE *stream = fdopen(pipefd[0], "r");
+    if (stream == NULL)
+    {
+        perror("fdopen");
+        close(pipefd[0]);
+        kill(pid, SIGKILL);
+        waitpid(pid, NULL, 0);
+        return NULL;
     }
+    return stream;
 }
 
-void cleanup_handler(int signum)
+static uint64_t next_frame_counter(void)
+{
+    struct timespec now;
+    uint64_t counter;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    counter = (uint64_t)now.tv_sec * NANOSECONDS_PER_SECOND + (uint64_t)now.tv_nsec;
+    if (counter <= last_frame_counter)
+        counter = last_frame_counter + 1;
+    last_frame_counter = counter;
+    return counter;
+}
+
+static ssize_t read_dmi_raw(unsigned char *buffer, size_t capacity)
+{
+    int dmi_fd = open(DMI_TYPE11_PATH, O_RDONLY);
+    if (dmi_fd < 0)
+        return -1;
+
+    size_t total_bytes = 0;
+    while (total_bytes < capacity)
+    {
+        ssize_t read_bytes = read(dmi_fd, buffer + total_bytes, capacity - total_bytes);
+        if (read_bytes < 0)
+        {
+            close(dmi_fd);
+            return -1;
+        }
+        if (read_bytes == 0)
+            break;
+        total_bytes += (size_t)read_bytes;
+    }
+    close(dmi_fd);
+    return (ssize_t)total_bytes;
+}
+
+static int load_session_keys(void)
+{
+    char session_key_hex[FA_SESSION_KEY_HEX_LEN + 1];
+    const unsigned char *structure = NULL;
+    size_t structure_len = 0;
+    int status;
+
+    ssize_t raw_len = read_dmi_raw(dmi_table_buffer, sizeof(dmi_table_buffer));
+    if (raw_len <= 0 || (size_t)raw_len > DMI_RAW_MAX_BYTES)
+    {
+        OPENSSL_cleanse(dmi_table_buffer, sizeof(dmi_table_buffer));
+        return -1;
+    }
+    status = fa_find_smbios_structure(dmi_table_buffer, (size_t)raw_len, SMBIOS_TYPE_OEM_STRINGS, &structure, &structure_len);
+    if (status == FA_OK)
+        status = fa_parse_dmi_type11(structure, structure_len, SESSION_KEY_NAME, session_key_hex, sizeof(session_key_hex));
+    if (status == FA_OK)
+        status = fa_derive_keys(session_key_hex, &session_keys);
+    OPENSSL_cleanse(session_key_hex, sizeof(session_key_hex));
+    OPENSSL_cleanse(dmi_table_buffer, sizeof(dmi_table_buffer));
+    return status == FA_OK ? 0 : -1;
+}
+
+static int send_authenticated_line(int serial_fd, const char *line, size_t line_len)
+{
+    unsigned char frame[FRAME_BUFFER_SIZE];
+    size_t frame_len = 0;
+
+    int status = fa_build_frame(&session_keys, next_frame_counter(), (const unsigned char *)line, line_len,
+                                frame, sizeof(frame), &frame_len);
+    if (status != FA_OK)
+        return -1;
+
+    ssize_t written_bytes = write_exact(serial_fd, frame, frame_len);
+    if (written_bytes < 0 || (size_t)written_bytes < frame_len)
+        return -1;
+    return 0;
+}
+
+static int send_encrypted_line(int serial_fd, const char *line, size_t line_len)
+{
+    if (authenticated_mode)
+        return send_authenticated_line(serial_fd, line, line_len);
+
+    unsigned char ciphertext[MAX_EVENT_SIZE + AES_BLOCK_SIZE] = {0};
+    unsigned char message_to_send[sizeof(uint16_t) + sizeof(ciphertext)] = {0};
+    int ciphertext_len = encrypt_legacy((unsigned char *)line, (int)line_len, key, iv, ciphertext);
+
+    uint16_t payload_len_net = htons((uint16_t)ciphertext_len);
+    memcpy(message_to_send, &payload_len_net, sizeof(payload_len_net));
+    memcpy(message_to_send + sizeof(payload_len_net), ciphertext, (size_t)ciphertext_len);
+
+    size_t total_to_write = sizeof(payload_len_net) + (size_t)ciphertext_len;
+    ssize_t written_bytes = write_exact(serial_fd, message_to_send, total_to_write);
+    if (written_bytes < 0 || (size_t)written_bytes < total_to_write)
+        return -1;
+    return 0;
+}
+
+static int child_is_alive(pid_t *child_pid)
+{
+    if (*child_pid <= 0)
+        return 0;
+    pid_t result = waitpid(*child_pid, NULL, WNOHANG);
+    if (result == 0)
+        return 1;
+    *child_pid = -1;
+    return 0;
+}
+
+static int send_heartbeat(int serial_fd, unsigned int sequence, int alive)
+{
+    char message[HEARTBEAT_MESSAGE_MAX];
+    int length = snprintf(message, sizeof(message), HEARTBEAT_FORMAT, SUPERVISOR_SENSOR_NAME, sequence, alive);
+    if (length <= 0 || (size_t)length >= sizeof(message))
+        return -1;
+    return send_encrypted_line(serial_fd, message, (size_t)length);
+}
+
+static int forward_event_line(int serial_fd, const char *line, size_t line_len)
+{
+    if (send_encrypted_line(serial_fd, line, line_len) < 0)
+    {
+        fprintf(stderr, "[supervisor_monitor] Error writing to serial device\n");
+        return -1;
+    }
+    return 0;
+}
+
+static int drain_pipe_chunk(int serial_fd, const char *chunk, ssize_t chunk_len, char *line, size_t *line_len)
+{
+    for (ssize_t index = 0; index < chunk_len; index++)
+    {
+        line[(*line_len)++] = chunk[index];
+        if (chunk[index] != '\n' && *line_len < MAX_EVENT_SIZE - 1)
+            continue;
+        line[*line_len] = '\0';
+        int status = forward_event_line(serial_fd, line, *line_len);
+        *line_len = 0;
+        if (status < 0)
+            return -1;
+    }
+    return 0;
+}
+
+static int next_poll_timeout_ms(time_t next_heartbeat)
+{
+    time_t remaining = next_heartbeat - time(NULL);
+    if (remaining < 1)
+        return 1;
+    return (int)(remaining * 1000);
+}
+
+static void cleanup_handler(int signum)
 {
     (void)signum;
     if (supervisor_pid > 0)
@@ -210,29 +363,6 @@ void cleanup_handler(int signum)
         waitpid(supervisor_pid, NULL, 0);
     }
     exit(0);
-}
-
-int read_line(FILE *fp, char *buffer, int size)
-{
-    int pos = 0;
-    int c;
-
-    while ((c = fgetc(fp)) != EOF && c != '\n' && pos < size - 1)
-    {
-        buffer[pos++] = c;
-    }
-
-    if (c == '\n')
-    {
-        buffer[pos++] = '\n';
-    }
-
-    buffer[pos] = '\0';
-
-    if (pos == 0)
-        return -1;
-
-    return pos;
 }
 
 int main(void)
@@ -246,10 +376,9 @@ int main(void)
         exit(EXIT_FAILURE);
     }
 
-    FILE *command_pipe;
-    int serial_fd;
-#define MAX_EVENT_SIZE 16384
-    char buffer[MAX_EVENT_SIZE];
+    authenticated_mode = load_session_keys() == 0;
+    printf(authenticated_mode ? "authenticated mode\n" : "legacy mode\n");
+    fflush(stdout);
 
     signal(SIGINT, cleanup_handler);
     signal(SIGTERM, cleanup_handler);
@@ -265,7 +394,7 @@ int main(void)
     fprintf(stdout, "[supervisor_monitor] Opening serial device %s...\n", serial_device_path);
     fflush(stdout);
 
-    serial_fd = open(serial_device_path, O_WRONLY | O_NONBLOCK);
+    int serial_fd = open(serial_device_path, O_WRONLY | O_NONBLOCK);
     if (serial_fd < 0)
     {
         fprintf(stdout, "[supervisor_monitor] Failed to open serial device: %s\n", strerror(errno));
@@ -274,77 +403,88 @@ int main(void)
         exit(EXIT_FAILURE);
     }
 
-    fprintf(stdout, "[supervisor_monitor] Serial device opened successfully\n");
-    fflush(stdout);
-
     char *const supervisor_argv[] = {
         "/usr/bin/python3",
         "-u",
         SUPERVISOR_SCRIPT_PATH,
         NULL};
 
-    fprintf(stdout, "[supervisor_monitor] Executing supervisor script...\n");
-    fflush(stdout);
-
-    command_pipe = execute_command_and_get_pipe(supervisor_argv[0], supervisor_argv, &supervisor_pid);
+    FILE *command_pipe = execute_command_and_get_pipe(supervisor_argv[0], supervisor_argv, &supervisor_pid);
     if (command_pipe == NULL)
     {
-        fprintf(stdout, "[supervisor_monitor] Failed to execute supervisor script\n");
-        fflush(stdout);
         fprintf(stderr, "Failed to execute supervisor script.\n");
         close(serial_fd);
         exit(EXIT_FAILURE);
     }
 
-    setvbuf(command_pipe, NULL, _IOLBF, 0);
+    int pipe_fd = fileno(command_pipe);
+    char line[MAX_EVENT_SIZE];
+    size_t line_len = 0;
+    unsigned int heartbeat_sequence = 0;
+    time_t next_heartbeat = 0;
+    int serial_failed = 0;
+    int stream_open = 1;
 
-    fprintf(stdout, "[supervisor_monitor] Supervisor script started (PID %d). Waiting for events...\n", supervisor_pid);
+    fprintf(stdout, "[supervisor_monitor] Supervisor script started (PID %d). Monitoring active.\n", supervisor_pid);
     fflush(stdout);
 
-    while (read_line(command_pipe, buffer, sizeof(buffer)) > 0)
+    while (stream_open && !serial_failed)
     {
-        int buf_len = strlen(buffer);
-        fprintf(stdout, "[supervisor_monitor] Received event (%d bytes)\n", buf_len);
-        fprintf(stdout, "[supervisor_monitor] Content: %s", buffer);
-        fflush(stdout);
-
-        unsigned char ciphertext[sizeof(buffer) + AES_BLOCK_SIZE] = {0};
-        unsigned char message_to_send[sizeof(uint16_t) + sizeof(ciphertext)] = {0};
-        int ciphertext_len;
-
-        ciphertext_len = encrypt((unsigned char *)buffer, strlen(buffer), key, iv, ciphertext);
-
-        uint16_t payload_len_net = htons(ciphertext_len);
-        memcpy(message_to_send, &payload_len_net, sizeof(payload_len_net));
-        memcpy(message_to_send + sizeof(payload_len_net), ciphertext, ciphertext_len);
-
-        size_t total_to_write = sizeof(payload_len_net) + ciphertext_len;
-        ssize_t written_bytes = write_exact(serial_fd, message_to_send, total_to_write);
-
-        if (written_bytes < 0)
+        if (time(NULL) >= next_heartbeat)
         {
-            fprintf(stdout, "[supervisor_monitor] Error writing to serial device\n");
-            fflush(stdout);
-            perror("write");
+            int alive = child_is_alive(&supervisor_pid);
+            if (send_heartbeat(serial_fd, heartbeat_sequence++, alive) < 0)
+                serial_failed = 1;
+            next_heartbeat = time(NULL) + HEARTBEAT_INTERVAL_SECONDS;
+            if (serial_failed || !alive)
+                break;
+        }
+
+        struct pollfd pipe_poll = {.fd = pipe_fd, .events = POLLIN, .revents = 0};
+        int ready = poll(&pipe_poll, 1, next_poll_timeout_ms(next_heartbeat));
+        if (ready < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            perror("poll");
+            break;
+        }
+        if (ready == 0)
+            continue;
+
+        char chunk[PIPE_CHUNK_SIZE];
+        ssize_t chunk_len = read(pipe_fd, chunk, sizeof(chunk));
+        if (chunk_len < 0)
+        {
+            if (errno == EINTR)
+                continue;
+            perror("read");
+            break;
+        }
+        if (chunk_len == 0)
+        {
+            stream_open = 0;
             continue;
         }
-        if ((size_t)written_bytes < total_to_write)
-        {
-            fprintf(stdout, "[supervisor_monitor] Incomplete write to serial device\n");
-            fflush(stdout);
-            continue;
-        }
-        fprintf(stdout, "[supervisor_monitor] Successfully sent %zd bytes to serial device\n", written_bytes);
-        fflush(stdout);
+        if (drain_pipe_chunk(serial_fd, chunk, chunk_len, line, &line_len) < 0)
+            serial_failed = 1;
     }
+
+    if (!serial_failed && line_len > 0)
+    {
+        line[line_len] = '\0';
+        forward_event_line(serial_fd, line, line_len);
+    }
+
+    child_is_alive(&supervisor_pid);
+    if (!serial_failed)
+        send_heartbeat(serial_fd, heartbeat_sequence, 0);
 
     fclose(command_pipe);
     close(serial_fd);
 
     if (supervisor_pid > 0)
-    {
         waitpid(supervisor_pid, NULL, 0);
-    }
 
     return EXIT_SUCCESS;
 }

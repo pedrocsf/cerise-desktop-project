@@ -220,7 +220,12 @@ class AndroidApiController:
         self._framework_collector = FrameworkAuditCollector(self._adb_bin, result.serial, self._registry)
         self._framework_collector.start(self._on_event)
         if result.capabilities and result.capabilities.ebpf_ready:
-            self._ebpf_collector = EbpfAdbStreamCollector(self._adb_bin, result.serial, self._correlator)
+            self._ebpf_collector = EbpfAdbStreamCollector(
+                self._adb_bin,
+                result.serial,
+                self._correlator,
+                registry=self._registry,
+            )
             self._ebpf_collector.start(self._on_event)
         with self._lock:
             self._capabilities = result.capabilities

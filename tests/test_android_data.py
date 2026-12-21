@@ -14,8 +14,11 @@ from android_sandbox.data.apk_static_inspector import ApkStaticInspector
 from android_sandbox.data.avd_emulator_gateway import build_emulator_command
 from android_sandbox.data.ebpf_transport_gateway import (
     AuthenticatedFrameDecoder,
+    build_remote_agent_command,
     derive_session_keys,
+    enrich_kernel_event_package,
     feed_kernel_network_correlation,
+    parse_ldd_library_paths,
 )
 from android_sandbox.data.framework_audit_collector import (
     diff_appops_snapshots,
@@ -200,8 +203,12 @@ class AndroidDataTests(unittest.TestCase):
         self.assertEqual(mac_err, "bad_mac")
 
         registry = UidPackageRegistry()
+        registry.update({10209: "com.maltrace.reproducer"})
         correlator = CorrelateAndroidTelemetryUseCase(registry)
         feed_kernel_network_correlation(decoded, correlator)
+        feed_kernel_network_correlation('{"e":"and_net","u":10209,"p":2818,"ip":"::ffff:198.51.100.47","port":4444}', correlator)
+        enriched = enrich_kernel_event_package('{"e":"and_exec","u":10209,"pkg":"u0_a209","path":"/system/bin/id"}', registry)
+        self.assertEqual(json.loads(enriched)["pkg"], "com.maltrace.reproducer")
 
     def test_emulator_command_and_adb_parsers(self):
         cfg = AndroidVmConfig(avd_name="maltrace_api35", detonation=True, network_policy=NETWORK_POLICY_ISOLATED, restore_snapshot="clean-v1")
@@ -212,6 +219,22 @@ class AndroidDataTests(unittest.TestCase):
         self.assertIn("-wifi-user-mode-options", cmd)
         self.assertIn("-network-user-mode-options", cmd)
         self.assertIn("restrict=on", " ".join(cmd))
+
+        ldd_sample = "\tlibbpf.so.1 => /usr/lib/x86_64-linux-gnu/libbpf.so.1 (0x00007f)\n\t/lib64/ld-linux-x86-64.so.2 (0x00007f)\n"
+        self.assertEqual(
+            parse_ldd_library_paths(ldd_sample),
+            ["/usr/lib/x86_64-linux-gnu/libbpf.so.1", "/lib64/ld-linux-x86-64.so.2"],
+        )
+        remote_cmd = build_remote_agent_command(
+            "/sdk/adb",
+            "emulator-5554",
+            "/data/local/tmp/maltrace_android_agent",
+            "/data/local/tmp/maltrace_bpf",
+            remote_libs_dir="/data/local/tmp/maltrace_libs",
+            loader_basename="ld-linux-x86-64.so.2",
+        )
+        self.assertIn("--library-path", remote_cmd)
+        self.assertIn("/data/local/tmp/maltrace_libs/ld-linux-x86-64.so.2", remote_cmd)
 
         pkgs = parse_packages_list_text("com.evil.banker 10142 0 /data/user/0/com.evil.banker default\n")
         self.assertEqual(pkgs[10142], "com.evil.banker")

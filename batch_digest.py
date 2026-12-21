@@ -2,13 +2,18 @@ import ipaddress
 import json
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 SOURCE_EBPF = "ebpf"
 SOURCE_NETWORK = "network"
+SOURCE_ANDROID_SYS = "android_sys"
+SOURCE_ANDROID_HOOK = "android_hook"
 SOURCE_UNKNOWN = "unknown"
+
+PLATFORM_LINUX = "linux"
+PLATFORM_ANDROID = "android"
 
 SENSOR_SUSPICIOUS_EXEC = "suspicious_exec"
 SENSOR_SENSITIVE_FILE = "sensitive_file"
@@ -27,6 +32,13 @@ SENSOR_HEARTBEAT = "heartbeat"
 SENSOR_UNKNOWN = "unknown"
 SENSOR_TAMPER = "sensor_tamper"
 SENSOR_TELEMETRY_AUTH = "telemetry_auth"
+SENSOR_ANDROID_NET = "android_net_conn"
+SENSOR_ANDROID_FILE = "android_file_dex"
+SENSOR_ANDROID_MASS = "android_mass_file"
+SENSOR_ANDROID_EXEC = "android_exec_priv"
+SENSOR_ANDROID_BINDER = "android_binder_ipc"
+SENSOR_ANDROID_SYS = "android_sys_audit"
+SENSOR_ANDROID_HOOK = "android_frida_hook"
 
 KIND_UNPARSED = "unparsed"
 KIND_BANNER = "banner"
@@ -49,6 +61,13 @@ KIND_DNS_RESPONSE = "dns_response"
 KIND_ARP = "arp"
 KIND_SENSOR_TAMPER = "sensor_tamper"
 KIND_AUTH_FAILURE = "auth_failure"
+KIND_NET_LISTEN = "net_listen"
+KIND_MEM_EXEC = "mem_exec"
+KIND_DNS_PROC = "dns_proc"
+KIND_ANDROID_DNS_PROXY = "dns_proxy"
+KIND_ANDROID_BINDER = "binder_ipc"
+KIND_ANDROID_SYS = "sys_audit"
+KIND_ANDROID_HOOK = "api_hook"
 
 FLAG_CHMOD_CALLED = "CHMOD_CALLED"
 FLAG_ROOT_TRANSITION = "ROOT_TRANSITION"
@@ -58,6 +77,7 @@ FLAG_ACCESS_WRITE = "ACCESS_WRITE"
 FLAG_ACCESS_READ_WRITE = "ACCESS_RDWR"
 FLAG_TCP_SYN = "TCP_SYN"
 FLAG_TCP_RST = "TCP_RST"
+FLAG_TCP_LISTEN = "TCP_LISTEN"
 FLAG_PERSISTENCE_WRITE = "PERSISTENCE_WRITE"
 FLAG_MASS_FILE_OPS = "MASS_FILE_OPS"
 FLAG_SENSOR_TAMPER = "SENSOR_TAMPER"
@@ -65,6 +85,15 @@ TAMPER_TARGET_LIMIT = 80
 AUTH_REASON_LIMIT = 40
 AUTH_FAILURE_EVENT_NAME = "auth_fail"
 TAMPER_EVENT_NAME = "sensor_tamper"
+NET_CONN_EVENT_NAME = "net_conn"
+NET_LISTEN_EVENT_NAME = "net_listen"
+MEM_EXEC_EVENT_NAME = "mem_exec"
+DNS_PROC_EVENT_NAME = "dns_proc"
+CHMOD_AGG_EVENT_NAME = "chmod_agg"
+DNS_PORT = 53
+RESOLVED_COMM = "systemd-resolved"
+RESOLVED_COMMS = frozenset({RESOLVED_COMM, "systemd-resolve"})
+DNS_MAX_PIDS_LISTED = 3
 AUTH_WARNING_NOTE = (
     "The telemetry channel may be under forgery or replay by the malware; "
     "treat the batch contents with suspicion and say so in the analysis."
@@ -86,6 +115,26 @@ SEVERE_FLAGS = frozenset({
     FLAG_MASS_FILE_OPS,
     FLAG_SENSOR_TAMPER,
     "O_TRUNC",
+    "DYNAMIC_CODE_LOAD",
+    "CROSS_APP_ACCESS",
+    "SENSITIVE_PATH_WRITE",
+    "NON_JIT_RWX",
+    "PTRACE_INJECT",
+    "MEMFD_EXEC",
+    "ACCESSIBILITY_ABUSE",
+    "DEVICE_ADMIN_ENABLED",
+    "SMS_EXFIL_OR_SEND",
+    "OVERLAY_ABUSE",
+    "SILENT_APK_INSTALL",
+    "PERSISTENCE_REGISTERED",
+    "SELINUX_DENIAL",
+    "SCREEN_CAPTURE_ABUSE",
+    "DYNAMIC_DEX_API",
+    "SMS_API_CALL",
+    "ACCESSIBILITY_SCRAPE",
+    "RUNTIME_EXEC_API",
+    "SENSITIVE_DATA_ACCESS",
+    "SENSITIVE_APPOP",
 })
 SEVERE_KINDS = frozenset({
     KIND_KERNEL_MODULE_LOAD,
@@ -106,7 +155,7 @@ SEVERE_KINDS = frozenset({
     "delete_module",
 })
 
-CONTROL_COMMS = frozenset({"bpftrace", "guest_monitor"})
+CONTROL_COMMS = frozenset({"bpftrace", "guest_monitor", "maltrace_android_agent"})
 CONTROL_COMM_PREFIXES = ("supervisor_monit",)
 SUPERVISOR_INTERPRETER_COMM = "python3"
 SUPERVISOR_SCRIPT_MARKER = "supervisor.py"
@@ -169,7 +218,7 @@ NORMALIZED_HEX = "<hex>"
 NORMALIZED_NUMBER = "<num>"
 SIGNATURE_SEPARATOR = "|"
 
-PREFIX_PATTERN = re.compile(r"^\[(ebpf|network)(?::[^\]]*)?\]\s?")
+PREFIX_PATTERN = re.compile(r"^\[(ebpf|network|android_sys|android_hook)(?::[^\]]*)?\]\s?")
 EXEC_PATTERN = re.compile(
     r"^(?:TIME:\s*(?:(\d{2}:\d{2}:\d{2})\s+)?)*COMM:\s*(.+?)\s+PID:\s*(\d+)\s+PPID:\s*(\d+)\s+UID:\s*(\d+)\s+"
     r"(?:PATH:\s*(.+?)\s+|RENAME_TO:\s*(.+?)\s+)?FLAGS:(.*)$"
@@ -189,7 +238,7 @@ SYSCALL_PATTERN = re.compile(
     r"^(\d{2}:\d{2}:\d{2})\s+(.+?)\s+(\d+)\s+(\d+)\s+(\d+)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+(.*))?$"
 )
 BANNER_PATTERN = re.compile(
-    r"^(?:Attaching\s+\d+\s+probes?\b.*|Monitoring\s.*|Waiting for encrypted\s.*|TIME\s+COMM\s+PID\b.*)$"
+    r"^(?:Attaching\s+\d+\s+probes?\b.*|Monitoring\s.*|Waiting for encrypted\s.*|TIME\s+COMM\s+PID\b.*|(?:authenticated|legacy)\s+mode)$"
 )
 TRAILING_FLAGS_PATTERN = re.compile(r"(?:\s+\[\w+\])+\s*$")
 BRACKET_FLAG_PATTERN = re.compile(r"\[(\w+)\]")
@@ -213,6 +262,19 @@ HEADER_TEXT = (
     "starts a service (parent PID 1, comm in parentheses, nothing else from that PID): it is listed in one line, "
     "not ranked, and is normal unless the same PID does anything else. Monitoring-stack and SSH control-channel "
     "traffic is filtered out and only counted."
+)
+
+
+ANDROID_HEADER_TEXT = (
+    "BATCH DIGEST (ANDROID): this summary covers ALL {total} events of the batch (aggregated, not truncated).\n"
+    "How to read it: events are attributed by Android UID -> canonical package_name (uid >= 10000 are user apps; "
+    "uid 1000 is android.uid.system; uid 0 is root). All timestamps are UTC (suffix Z). Every group declares its "
+    "provenance: prov=kernel_ebpf (eBPF CO-RE in Android GKI kernel), prov=host_net (host-side emulator PCAP/DNS/TLS "
+    "SNI, immune to guest tampering), prov=android_sys (privileged dumpsys AppOps/Accessibility/DevicePolicy diffs and "
+    "logcat audit), or prov=frida_hook (opt-in userspace API hooks). Groups marked [baseline] are routine Android OS "
+    "background activity already seen before T0. Prioritize non-baseline target-app activity, dynamic DEX/.so loading, "
+    "native shell/ELF execution (rare in normal Zygote-forked apps), mass storage ops, root transitions, sensitive "
+    "AppOps/Accessibility/DeviceAdmin activations, and external C2/SNI/DNS communications."
 )
 
 
@@ -241,6 +303,8 @@ class ParsedEvent:
     detail: str = ""
     sequence: Optional[int] = None
     alive: Optional[bool] = None
+    extra_target: str = ""
+    provenance: str = ""
 
 
 @dataclass
@@ -447,12 +511,328 @@ def _parse_auth_failure_json(raw: str, payload: dict) -> ParsedEvent:
     )
 
 
+def _net_conn_target(ip: str, port: Optional[int]) -> str:
+    if port is None:
+        return ip
+    if ":" in ip:
+        return f"[{ip}]:{port}"
+    return f"{ip}:{port}"
+
+
+def _net_conn_flags(raw_flag, ip: str) -> Tuple[str, ...]:
+    flags: List[str] = []
+    if isinstance(raw_flag, str):
+        cleaned = raw_flag.strip()
+        if cleaned:
+            flags.append(cleaned)
+    if _is_global_address(ip) and FLAG_EXTERNAL_DEST not in flags:
+        flags.append(FLAG_EXTERNAL_DEST)
+    return tuple(flags)
+
+
+def _parse_net_conn_json(raw: str, payload: dict) -> Optional[ParsedEvent]:
+    raw_ip = payload.get("ip")
+    if not isinstance(raw_ip, str):
+        return None
+    ip = raw_ip.strip()
+    if not ip:
+        return None
+    port = _to_int(payload.get("port"))
+    return ParsedEvent(
+        source=SOURCE_EBPF, sensor=SENSOR_NETWORK_SUSPICIOUS, kind=KIND_NETWORK_CONNECT,
+        comm=str(payload.get("c") or ""), pid=_to_int(payload.get("p")), ppid=_to_int(payload.get("pp")),
+        uid=_to_int(payload.get("u")), target=_net_conn_target(ip, port),
+        flags=_net_conn_flags(payload.get("f"), ip), raw=raw, dst_ip=ip, dst_port=port,
+    )
+
+
+def _parse_net_listen_json(raw: str, payload: dict) -> ParsedEvent:
+    port = _to_int(payload.get("port"))
+    return ParsedEvent(
+        source=SOURCE_EBPF, sensor=SENSOR_NETWORK_SUSPICIOUS, kind=KIND_NET_LISTEN,
+        comm=str(payload.get("c") or ""), pid=_to_int(payload.get("p")), ppid=_to_int(payload.get("pp")),
+        uid=_to_int(payload.get("u")), target=f"tcp:{port}" if port is not None else "",
+        flags=(FLAG_TCP_LISTEN,), raw=raw, dst_port=port,
+    )
+
+
+def _parse_mem_exec_json(raw: str, payload: dict) -> ParsedEvent:
+    op = str(payload.get("op") or "")
+    return ParsedEvent(
+        source=SOURCE_EBPF, sensor=SENSOR_FILELESS, kind=KIND_MEM_EXEC,
+        comm=str(payload.get("c") or ""), pid=_to_int(payload.get("p")), ppid=_to_int(payload.get("pp")),
+        uid=_to_int(payload.get("u")), target=op, detail=op, raw=raw,
+    )
+
+
+def _parse_dns_proc_json(raw: str, payload: dict) -> Optional[ParsedEvent]:
+    raw_comm = payload.get("c")
+    comm = raw_comm.strip() if isinstance(raw_comm, str) else ""
+    src_port = _to_int(payload.get("sp"))
+    if not comm or src_port is None or src_port <= 0:
+        return None
+    return ParsedEvent(
+        source=SOURCE_EBPF, sensor=SENSOR_NETWORK_SUSPICIOUS, kind=KIND_DNS_PROC,
+        comm=comm, pid=_to_int(payload.get("p")), uid=_to_int(payload.get("u")),
+        src_port=src_port, raw=raw,
+    )
+
+
+def _parse_chmod_agg_json(raw: str, payload: dict) -> Optional[ParsedEvent]:
+    count = _to_int(payload.get("n"))
+    if count is None or count < 1:
+        return None
+    return ParsedEvent(
+        source=SOURCE_EBPF, sensor=SENSOR_SUSPICIOUS_EXEC, kind=KIND_CHMOD,
+        comm=str(payload.get("c") or ""), pid=_to_int(payload.get("p")), ppid=_to_int(payload.get("pp")),
+        uid=_to_int(payload.get("u")), target=str(payload.get("first") or ""),
+        extra_target=str(payload.get("last") or ""), flags=(FLAG_CHMOD_CALLED,),
+        count=count, raw=raw, detail="",
+    )
+
+
+def _android_identity(payload: dict) -> str:
+    pkg = str(payload.get("pkg") or "").strip()
+    if pkg:
+        return pkg
+    return str(payload.get("c") or "").strip()
+
+
+def _android_flag_names(bitmask: int) -> List[str]:
+    mapping = (
+        (1 << 0, FLAG_EXTERNAL_DEST),
+        (1 << 1, "DYNAMIC_CODE_LOAD"),
+        (1 << 2, "SENSITIVE_PATH_WRITE"),
+        (1 << 3, FLAG_ACCESS_WRITE),
+        (1 << 4, FLAG_ROOT_TRANSITION),
+        (1 << 5, "NON_JIT_RWX"),
+        (1 << 6, "MEMFD_EXEC"),
+        (1 << 7, "PTRACE_INJECT"),
+        (1 << 8, "MODULE_LOAD"),
+        (1 << 9, FLAG_SENSOR_TAMPER),
+    )
+    return [name for bit, name in mapping if bitmask & bit]
+
+
+def _parse_android_net_json(raw: str, payload: dict) -> Optional[ParsedEvent]:
+    ip = str(payload.get("ip") or "").strip()
+    if not ip:
+        return None
+    port = _to_int(payload.get("port"))
+    flags = _android_flag_names(_to_int(payload.get("f")) or 0)
+    if _is_global_address(ip) and FLAG_EXTERNAL_DEST not in flags:
+        flags.append(FLAG_EXTERNAL_DEST)
+    attr = str(payload.get("attr") or "direct_uid")
+    return ParsedEvent(
+        source=SOURCE_EBPF,
+        sensor=SENSOR_ANDROID_NET,
+        kind=KIND_NETWORK_CONNECT,
+        comm=_android_identity(payload),
+        pid=_to_int(payload.get("p")),
+        ppid=_to_int(payload.get("pp")),
+        uid=_to_int(payload.get("u")),
+        target=_net_conn_target(ip, port),
+        flags=tuple(flags),
+        raw=raw,
+        time=str(payload.get("ts") or "") or None,
+        dst_ip=ip,
+        dst_port=port,
+        detail=f"attr={attr}",
+        provenance=str(payload.get("prov") or "kernel_ebpf"),
+    )
+
+
+def _parse_android_listen_json(raw: str, payload: dict) -> ParsedEvent:
+    port = _to_int(payload.get("port"))
+    return ParsedEvent(
+        source=SOURCE_EBPF,
+        sensor=SENSOR_ANDROID_NET,
+        kind=KIND_NET_LISTEN,
+        comm=_android_identity(payload),
+        pid=_to_int(payload.get("p")),
+        ppid=_to_int(payload.get("pp")),
+        uid=_to_int(payload.get("u")),
+        target=f"tcp:{port}" if port is not None else "",
+        flags=(FLAG_TCP_LISTEN,),
+        raw=raw,
+        time=str(payload.get("ts") or "") or None,
+        dst_port=port,
+        provenance=str(payload.get("prov") or "kernel_ebpf"),
+    )
+
+
+def _parse_android_dns_proxy_json(raw: str, payload: dict) -> ParsedEvent:
+    return ParsedEvent(
+        source=SOURCE_EBPF,
+        sensor=SENSOR_ANDROID_NET,
+        kind=KIND_ANDROID_DNS_PROXY,
+        comm=_android_identity(payload),
+        pid=_to_int(payload.get("p")),
+        ppid=_to_int(payload.get("pp")),
+        uid=_to_int(payload.get("u")),
+        target=str(payload.get("path") or "/dev/socket/dnsproxyd"),
+        raw=raw,
+        time=str(payload.get("ts") or "") or None,
+        detail=str(payload.get("d") or ""),
+        provenance=str(payload.get("prov") or "kernel_ebpf"),
+    )
+
+
+def _parse_android_file_json(raw: str, payload: dict) -> ParsedEvent:
+    flags = tuple(_android_flag_names(_to_int(payload.get("f")) or 0))
+    parent = str(payload.get("d") or "").strip()
+    path = str(payload.get("path") or "").strip()
+    target = f"{parent}/{path}" if parent and not path.startswith("/") else path
+    return ParsedEvent(
+        source=SOURCE_EBPF,
+        sensor=SENSOR_ANDROID_FILE,
+        kind=KIND_FILE_OPEN,
+        comm=_android_identity(payload),
+        pid=_to_int(payload.get("p")),
+        ppid=_to_int(payload.get("pp")),
+        uid=_to_int(payload.get("u")),
+        target=target,
+        flags=flags,
+        raw=raw,
+        time=str(payload.get("ts") or "") or None,
+        provenance=str(payload.get("prov") or "kernel_ebpf"),
+    )
+
+
+def _parse_android_mass_json(raw: str, payload: dict) -> ParsedEvent:
+    return ParsedEvent(
+        source=SOURCE_EBPF,
+        sensor=SENSOR_ANDROID_MASS,
+        kind=KIND_MASS_FILE_OPS,
+        comm=_android_identity(payload),
+        pid=_to_int(payload.get("p")),
+        uid=_to_int(payload.get("u")),
+        flags=(FLAG_MASS_FILE_OPS,),
+        raw=raw,
+        time=str(payload.get("ts") or "") or None,
+        detail=str(payload.get("d") or "mass_op"),
+        operations=_to_int(payload.get("n")) or 0,
+        window_seconds=1,
+        provenance=str(payload.get("prov") or "kernel_ebpf"),
+    )
+
+
+def _parse_android_exec_json(raw: str, payload: dict) -> ParsedEvent:
+    path = str(payload.get("path") or "").strip()
+    flags = ["SUSPICIOUS_PATH"]
+    if path.endswith(("/sh", "/su", "/pm", "/am", "/settings")):
+        flags.append("SHELL_INTERPRETER")
+    return ParsedEvent(
+        source=SOURCE_EBPF,
+        sensor=SENSOR_ANDROID_EXEC,
+        kind=KIND_EXEC,
+        comm=_android_identity(payload),
+        pid=_to_int(payload.get("p")),
+        ppid=_to_int(payload.get("pp")),
+        uid=_to_int(payload.get("u")),
+        target=path,
+        flags=tuple(flags),
+        raw=raw,
+        time=str(payload.get("ts") or "") or None,
+        provenance=str(payload.get("prov") or "kernel_ebpf"),
+    )
+
+
+def _parse_android_priv_or_sc_json(raw: str, payload: dict) -> ParsedEvent:
+    flags = tuple(_android_flag_names(_to_int(payload.get("f")) or 0))
+    detail = str(payload.get("d") or "")
+    target = f"target_pid={payload.get('tp')}" if payload.get("tp") else detail
+    return ParsedEvent(
+        source=SOURCE_EBPF,
+        sensor=SENSOR_ANDROID_EXEC,
+        kind=detail or str(payload.get("e") or "priv_sc"),
+        comm=_android_identity(payload),
+        pid=_to_int(payload.get("p")),
+        ppid=_to_int(payload.get("pp")),
+        uid=_to_int(payload.get("u")),
+        target=target,
+        flags=flags,
+        raw=raw,
+        time=str(payload.get("ts") or "") or None,
+        detail=detail,
+        provenance=str(payload.get("prov") or "kernel_ebpf"),
+    )
+
+
+def _parse_android_binder_json(raw: str, payload: dict) -> ParsedEvent:
+    return ParsedEvent(
+        source=SOURCE_EBPF,
+        sensor=SENSOR_ANDROID_BINDER,
+        kind=KIND_ANDROID_BINDER,
+        comm=_android_identity(payload),
+        pid=_to_int(payload.get("p")),
+        ppid=_to_int(payload.get("pp")),
+        uid=_to_int(payload.get("u")),
+        target=f"to_pid={payload.get('tp')} code={payload.get('bc')}",
+        raw=raw,
+        time=str(payload.get("ts") or "") or None,
+        provenance=str(payload.get("prov") or "kernel_ebpf"),
+    )
+
+
+def _parse_android_sys_json(raw: str, payload: dict) -> ParsedEvent:
+    flag = str(payload.get("f") or "").strip()
+    return ParsedEvent(
+        source=SOURCE_ANDROID_SYS,
+        sensor=SENSOR_ANDROID_SYS,
+        kind=str(payload.get("k") or KIND_ANDROID_SYS),
+        comm=_android_identity(payload),
+        pid=_to_int(payload.get("p")),
+        uid=_to_int(payload.get("u")),
+        target=str(payload.get("t") or ""),
+        flags=(flag,) if flag else (),
+        raw=raw,
+        time=str(payload.get("ts") or "") or None,
+        detail=str(payload.get("d") or ""),
+        provenance=str(payload.get("prov") or "android_sys"),
+    )
+
+
+def _parse_android_hook_json(raw: str, payload: dict) -> ParsedEvent:
+    flag = str(payload.get("f") or "").strip()
+    return ParsedEvent(
+        source=SOURCE_ANDROID_HOOK,
+        sensor=SENSOR_ANDROID_HOOK,
+        kind=str(payload.get("k") or KIND_ANDROID_HOOK),
+        comm=_android_identity(payload),
+        pid=_to_int(payload.get("p")),
+        uid=_to_int(payload.get("u")),
+        target=str(payload.get("t") or ""),
+        flags=(flag,) if flag else (),
+        raw=raw,
+        time=str(payload.get("ts") or "") or None,
+        detail=str(payload.get("d") or ""),
+        provenance=str(payload.get("prov") or "frida_hook"),
+    )
+
+
 EBPF_CUSTOM_PARSERS = {
     TAMPER_EVENT_NAME: _parse_sensor_tamper_json,
     AUTH_FAILURE_EVENT_NAME: _parse_auth_failure_json,
     HEARTBEAT_EVENT_NAME: _parse_heartbeat_json,
+    NET_CONN_EVENT_NAME: _parse_net_conn_json,
+    NET_LISTEN_EVENT_NAME: _parse_net_listen_json,
+    MEM_EXEC_EVENT_NAME: _parse_mem_exec_json,
+    DNS_PROC_EVENT_NAME: _parse_dns_proc_json,
+    CHMOD_AGG_EVENT_NAME: _parse_chmod_agg_json,
     "persistence": _parse_persistence_json,
     "mass_file_ops": _parse_mass_file_ops_json,
+    "and_net": _parse_android_net_json,
+    "and_listen": _parse_android_listen_json,
+    "and_dns_proxy": _parse_android_dns_proxy_json,
+    "and_file": _parse_android_file_json,
+    "and_mass": _parse_android_mass_json,
+    "and_exec": _parse_android_exec_json,
+    "and_priv": _parse_android_priv_or_sc_json,
+    "and_sc": _parse_android_priv_or_sc_json,
+    "and_binder": _parse_android_binder_json,
+    "and_sys": _parse_android_sys_json,
+    "and_hook": _parse_android_hook_json,
 }
 
 EBPF_JSON_SPECS = {
@@ -558,12 +938,31 @@ def _parse_packet(raw: str, packet: dict) -> Optional[ParsedEvent]:
     flow = _flow_target(src_ip, src_port, dst_ip, dst_port, protocol)
     dns = packet.get("dns")
     names = _dns_names(dns) if isinstance(dns, dict) else ""
+    tls = packet.get("tls") if isinstance(packet.get("tls"), dict) else {}
+    http_info = packet.get("http") if isinstance(packet.get("http"), dict) else {}
+    sni = str(tls.get("sni") or "").strip()
+    http_host = str(http_info.get("host") or "").strip()
+    corr_domain = str(packet.get("correlated_domain") or "").strip()
+    attribution = str(packet.get("attribution") or "").strip()
+    provenance = str(packet.get("provenance") or "").strip()
     is_dns_packet = bool(names) and protocol in (TCP_PROTOCOL, "UDP")
     kind = KIND_FLOW
     target, detail = flow, names
     if is_dns_packet:
         kind = KIND_DNS_RESPONSE if dns.get("is_response") else KIND_DNS_QUERY
         target, detail = names, flow
+    else:
+        extra_parts = []
+        if sni:
+            extra_parts.append(f"sni={sni}")
+        elif http_host:
+            extra_parts.append(f"http={http_host}")
+        elif corr_domain:
+            extra_parts.append(f"domain={corr_domain}")
+        if attribution:
+            extra_parts.append(f"attr={attribution}")
+        if extra_parts:
+            detail = " ".join(extra_parts)
     return ParsedEvent(
         source=SOURCE_NETWORK, sensor=SENSOR_NETWORK, kind=kind, comm=str(process.get("name") or ""),
         pid=_to_int(process.get("pid")), ppid=_to_int(process.get("ppid")),
@@ -571,6 +970,7 @@ def _parse_packet(raw: str, packet: dict) -> Optional[ParsedEvent]:
         time=_clock_label(packet.get("timestamp")),
         cmdline=" ".join(str(part) for part in (process.get("cmdline") or []) if part),
         protocol=protocol, src_ip=src_ip, src_port=src_port, dst_ip=dst_ip, dst_port=dst_port, detail=detail,
+        provenance=provenance,
     )
 
 
@@ -650,7 +1050,7 @@ def _is_supervisor_ebpf_event(event: ParsedEvent, supervisor_pids: frozenset) ->
 
 
 def is_control_noise(event: ParsedEvent, supervisor_pids: frozenset = frozenset()) -> bool:
-    if event.kind in (KIND_BANNER, KIND_HEARTBEAT):
+    if event.kind in (KIND_BANNER, KIND_HEARTBEAT, KIND_DNS_PROC):
         return True
     if _is_monitoring_comm(event.comm):
         return True
@@ -691,8 +1091,25 @@ def event_signature(event: ParsedEvent) -> str:
     return SIGNATURE_SEPARATOR.join(parts)
 
 
+def _correlate_dns_processes(events: List[ParsedEvent]) -> List[ParsedEvent]:
+    port_map: Dict[int, Tuple[str, Optional[int], Optional[int]]] = {}
+    for event in events:
+        if event.kind == KIND_DNS_PROC and event.comm not in RESOLVED_COMMS and event.src_port is not None:
+            port_map[event.src_port] = (event.comm, event.pid, event.uid)
+    if not port_map:
+        return events
+    correlated: List[ParsedEvent] = []
+    for event in events:
+        if event.kind == KIND_DNS_QUERY and event.dst_port == DNS_PORT and event.src_port in port_map:
+            comm, pid, uid = port_map[event.src_port]
+            correlated.append(replace(event, comm=comm, pid=pid, uid=uid, cmdline=""))
+            continue
+        correlated.append(event)
+    return correlated
+
+
 def _is_signature_candidate(event: ParsedEvent) -> bool:
-    return event.kind not in (KIND_UNPARSED, KIND_LOST_EVENTS, KIND_BANNER, KIND_HEARTBEAT)
+    return event.kind not in (KIND_UNPARSED, KIND_LOST_EVENTS, KIND_BANNER, KIND_HEARTBEAT, KIND_DNS_PROC)
 
 
 class BaselineProfile:
@@ -703,6 +1120,7 @@ class BaselineProfile:
     def from_events(cls, lines: Iterable[str], known_monitor_pids: Iterable[int] = frozenset()) -> "BaselineProfile":
         events = [parse_event(line) for line in lines if line and line.strip()]
         supervisor_pids = _collect_supervisor_pids(events) | frozenset(known_monitor_pids)
+        events = _correlate_dns_processes(events)
         signatures = (
             event_signature(event) for event in events
             if _is_signature_candidate(event) and not is_control_noise(event, supervisor_pids)
@@ -790,7 +1208,7 @@ class _Group:
     __slots__ = (
         "sensor", "kind", "comm", "uid", "flag", "source", "count", "pids", "first_time", "last_time",
         "targets", "target_overflow", "directories", "first_raw", "last_raw", "baseline_hits", "severe",
-        "cmdline", "detail", "network_target", "sandbox", "operations", "windows",
+        "cmdline", "detail", "network_target", "sandbox", "operations", "windows", "provenance",
     )
 
     def __init__(self, event: ParsedEvent, sandbox: bool = False):
@@ -817,6 +1235,7 @@ class _Group:
         self.cmdline = event.cmdline
         self.detail = event.detail
         self.network_target = event.target if event.source == SOURCE_NETWORK else ""
+        self.provenance = event.provenance
 
     def add(self, event: ParsedEvent, in_baseline: bool) -> None:
         self.count += event.count
@@ -830,6 +1249,8 @@ class _Group:
         self._add_time(event.time)
         if self.source != SOURCE_NETWORK:
             self._add_target(event.target)
+            if event.extra_target and event.extra_target != event.target:
+                self._add_target(event.extra_target)
 
     def _add_time(self, clock: Optional[str]) -> None:
         if clock is None:
@@ -889,12 +1310,24 @@ def _partial_baseline_note(group: _Group) -> str:
     return f" [partly baseline: {group.baseline_hits}/{group.count} events]"
 
 
+def _dns_pid_segment(group: _Group) -> str:
+    if group.kind != KIND_DNS_QUERY or not group.pids:
+        return ""
+    ordered = sorted(group.pids)
+    if len(ordered) == 1:
+        return f"pid={ordered[0]}"
+    return "pids=" + ",".join(str(pid) for pid in ordered[:DNS_MAX_PIDS_LISTED])
+
+
 def _network_headline(rank: int, group: _Group) -> str:
     segments = [f"#{rank} network/{group.kind} {_clip(group.network_target, TARGET_MAX_CHARS)}"]
     process = group.comm or "-"
     if group.cmdline:
         process += f' cmdline="{_clip(group.cmdline, TARGET_MAX_CHARS)}"'
     segments.append(f"proc={process}")
+    dns_pids = _dns_pid_segment(group)
+    if dns_pids:
+        segments.append(dns_pids)
     if group.flag:
         segments.append(f"flags={group.flag}")
     segments.append(f"count={group.count}")
@@ -903,6 +1336,8 @@ def _network_headline(rank: int, group: _Group) -> str:
         segments.append(f"time={interval}")
     if group.detail:
         segments.append(f"via={_clip(group.detail, TARGET_MAX_CHARS)}")
+    if group.provenance:
+        segments.append(f"prov={group.provenance}")
     return " | ".join(segments) + _partial_baseline_note(group)
 
 
@@ -916,6 +1351,8 @@ def _ebpf_headline(rank: int, group: _Group) -> str:
     segments = [f"#{rank} {group.sensor}/{group.kind} {_identity_text(group)}"]
     if group.detail:
         segments.append(f"op={group.detail}")
+    if group.provenance:
+        segments.append(f"prov={group.provenance}")
     segments.extend(_count_segments(group))
     if group.pids:
         segments.append(f"pids={len(group.pids)}")
@@ -1227,13 +1664,14 @@ def _build_stats(
 
 def build_digest(
     lines: Iterable[str], baseline: Optional[BaselineProfile] = None, known_monitor_pids: Iterable[int] = frozenset(),
-    expected_sensors: Iterable[str] = frozenset(),
+    expected_sensors: Iterable[str] = frozenset(), platform: str = PLATFORM_LINUX,
 ) -> BatchDigest:
     events = [parse_event(line) for line in lines if line and line.strip()]
     sensor_health = collect_sensor_health(events)
     silent_sensors = _silent_sensors(sensor_health, expected_sensors)
     discovered_pids = _collect_supervisor_pids(events)
     noise_pids = discovered_pids | frozenset(known_monitor_pids)
+    events = _correlate_dns_processes(events)
     grouped, noise_count, lost = _aggregate(events, baseline, noise_pids)
     groups = list(grouped.values())
     stats = _build_stats(events, groups, noise_count, lost, discovered_pids)
@@ -1241,7 +1679,8 @@ def build_digest(
     ordinary = [group for group in groups if not group.sandbox]
     baseline_groups = [group for group in ordinary if group.fully_in_baseline]
     ranked = _rank_groups([group for group in ordinary if not group.fully_in_baseline])
-    head = HEADER_TEXT.format(total=stats["total"]) + "\n" + _totals_text(stats, _count_by_sensor(groups), lost)
+    header_template = ANDROID_HEADER_TEXT if platform == PLATFORM_ANDROID else HEADER_TEXT
+    head = header_template.format(total=stats["total"]) + "\n" + _totals_text(stats, _count_by_sensor(groups), lost)
     extra_lines = [
         line for line in (
             _sensor_health_text(sensor_health, silent_sensors),

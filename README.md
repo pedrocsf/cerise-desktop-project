@@ -2,22 +2,19 @@
 
 <img src="virtual_machine/maltrace-icon.svg" alt="Maltrace logo" width="128" height="128" />
 
-# Maltrace
+# Maltrace (Demo Branch)
 
-### A dynamic malware analysis sandbox with a RAG-powered LLM analyst.
+### Presentation and walkthrough mode for the Maltrace dynamic malware analysis sandbox.
 
-**Detonate a sample in a disposable VM. Watch kernel and network telemetry turn into verdicts in near real time.**
+**Explore the full Maltrace dashboard, 10 prepared attack batches, OCSF verdicts, MITRE ATT&CK mapping, and LaTeX/PDF report generation without detonating live malware.**
 
 [![Python](https://img.shields.io/badge/Python-3-3776ab?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
-[![C](https://img.shields.io/badge/C-host_%26_guest_agents-00599c?style=flat-square&logo=c&logoColor=white)](#architecture)
-[![eBPF](https://img.shields.io/badge/eBPF-bpftrace-e11d48?style=flat-square)](#telemetry-channels)
-[![QEMU](https://img.shields.io/badge/QEMU-disposable_VM-ff6600?style=flat-square&logo=qemu&logoColor=white)](#architecture)
-[![ChromaDB](https://img.shields.io/badge/RAG-ChromaDB-ffde2d?style=flat-square)](#how-the-analysis-works)
+[![C](https://img.shields.io/badge/C-host_agents-00599c?style=flat-square&logo=c&logoColor=white)](#repository-layout)
+[![QEMU](https://img.shields.io/badge/QEMU-VM_Screen-ff6600?style=flat-square&logo=qemu&logoColor=white)](#vm-screen)
 [![LLMs](https://img.shields.io/badge/LLM-Ollama_%7C_OpenAI_%7C_Gemini_%7C_Claude-0f172a?style=flat-square)](#usage)
-[![Platform](https://img.shields.io/badge/platform-Linux-fcc624?style=flat-square&logo=linux&logoColor=black)](#quick-start)
 [![License](https://img.shields.io/badge/license-PolyForm_Noncommercial-1d4ed8?style=flat-square)](LICENSE)
 
-[Features](#features) · [Quick start](#quick-start) · [Usage](#usage) · [Architecture](#architecture) · [How the analysis works](#how-the-analysis-works) · [Repository layout](#repository-layout) · [Contributing](#contributing) · [License](#license)
+[Quick start](#quick-start) · [What the demo includes](#what-the-demo-includes) · [Usage](#usage) · [VM Screen](#vm-screen) · [Repository layout](#repository-layout) · [Safety notes](#safety-notes) · [License](#license)
 
 </div>
 
@@ -29,135 +26,82 @@
 
 <br />
 
-Maltrace runs a suspicious sample inside a disposable QEMU virtual machine while two independent telemetry channels watch it: **eBPF/bpftrace at the kernel level** inside the guest, and **network capture at the userspace level**. Both streams reach the host, are grouped into 30-second batches, enriched with a RAG knowledge base, and handed to an LLM that classifies each batch as `SAFE`, `SUSPICIOUS` or `THREAT`, with a severity from 1 to 5 and a justification that cites concrete evidence (pid, path, ip:port).
-
-## Features
-
-- **Two telemetry channels.** Nine bpftrace scripts (one per attack pattern) plus a scapy/psutil network supervisor that ties every connection to its process.
-- **Isolated transport.** The guest has no management network: every event leaves through encrypted virtio-serial ports, one per detection category.
-- **Hybrid RAG.** HyDE query rewriting, dense retrieval with a fine-tuned embedding model, BM25, Reciprocal Rank Fusion and cross-encoder reranking over curated fact sheets.
-- **Pluggable LLMs.** Ollama (local), OpenAI-compatible endpoints (OpenAI and Gemini) or Claude, switchable at runtime with token-by-token streaming.
-- **Factual consistency check.** IPs, paths, hashes, PIDs, UIDs and ports claimed by the LLM are checked against the raw log, and anything unconfirmed is flagged.
-- **External Search (optional).** Public IPs and domains are looked up on AbuseIPDB and VirusTotal, and a fixed assessment is computed in code so the LLM reads a verdict, not raw numbers.
-- **MITRE ATT&CK mapping (optional).** Technique IDs are validated against an offline ATT&CK Enterprise base.
-- **External Logs.** Paste or load logs of a second sample and analyze them in parallel, fully isolated from the live pipeline.
-- **Web dashboard.** Live batches, charts, an embedded noVNC view of the VM, a host terminal, an analyst chat, file transfer into the VM and quick VM settings.
-- **Demo mode.** A presentation mode with a prepared attack chain and no malware required.
+This branch contains the trimmed **demo** version of Maltrace, built for live talks and walkthroughs without requiring live malware telemetry or a populated vector store. For the complete production sandbox (Linux guest eBPF sensors, Android eBPF/AVD sandbox, RAG fact sheets and indexer), check out the `main` branch.
 
 ## Quick start
 
-The fastest way to see Maltrace is the demo mode, which seeds a coherent TeamTNT-style cryptojacking chain and needs no sample and no live telemetry:
+Start the dashboard in demo mode (using a Python environment that has `chromadb`, `sentence-transformers`, `rank-bm25`, and `tqdm` installed, as `log_watcher.py` imports them at module load time):
 
 ```sh
 cd virtual_machine
 MALTRACE_DEMO=1 ../venv/bin/python3 pipeline_web.py
 ```
 
-Then open `http://localhost:8080`.
+Then open `http://127.0.0.1:8080`.
 
-In demo mode the VM screen, Start/Stop VM and the settings panels are real, while the batches, charts and chat are prepared data. Before re-analyzing batches, pick an installed model in **⚙ Configure**, because the default Ollama model may not exist on your machine.
+To expose the dashboard on a local network during a presentation, set `MALTRACE_WEB_HOST=0.0.0.0`. To enable the embedded host terminal (`ttyd` on `127.0.0.1:7682`), set `MALTRACE_TTYD=1`.
 
-Stop it, including the `websockify` and `ttyd` children:
+Stop the server along with its `websockify` and `ttyd` child processes:
 
 ```sh
 pkill -f "[p]ipeline_web.py"; pkill -f "[w]ebsockify"; pkill -f "[t]tyd.*7682"
 ```
 
-### Real mode
+## What the demo includes
 
-Real mode needs more pieces on the host and in the guest:
-
-- **Host:** Linux, QEMU, a Python environment with `chromadb`, `sentence-transformers`, `rank-bm25` and `tqdm`, `websockify`, a clone of [noVNC](https://github.com/novnc/noVNC) at `virtual_machine/novnc`, and optionally `ttyd` and `libguestfs-tools` (used to auto-mount the shared folder in the guest).
-- **Guest:** a Linux VM disk image referenced by `virtual_machine/vm_controller.c`, with `bpftrace`, the nine `.bt` scripts from `modules/07_security/`, `scapy` and `psutil`, and the `guest_monitor` and `supervisor_monitor` agents compiled inside the guest.
-- **Knowledge base:** build the vector store from the fact sheets with `python indexer.py`.
-
-Then start the dashboard without `MALTRACE_DEMO` and use **Start VM** in the VM Screen tab. The path to the disk image is specific to each machine, so adjust it in `vm_controller.c`.
+- **10 seeded main batches (7 `THREAT`, 2 `SUSPICIOUS`, 1 `SAFE`):**
+  - Batches 1–7 walk through a TeamTNT-style Linux cryptojacking chain (baseline noise, sensitive file access, `setresuid` privilege escalation, `memfd` fileless execution, C2 beaconing, Docker socket probing, and log tampering).
+  - Batch 8 shows active sensor tampering (`SIGKILL` against `bpftrace` sensors with `SENSOR HEALTH WARNING`).
+  - Batch 9 shows forged telemetry frames rejected by HMAC/counter authentication (`TELEMETRY AUTHENTICATION WARNING`).
+  - Batch 10 replays real detonation telemetry from `Ransomware.Rex` (ELF32 Go binary with `chmod` + `nohup` execution from `/tmp` and process-attributed DNS queries).
+- **2 seeded External Log batches:** isolated parallel analysis examples (one ransomware threat with AbuseIPDB/VirusTotal reputation hits, one benign nightly backup job).
+- **Formal OCSF/Sigma classification:** structured `VERDICT` (`SAFE`, `SUSPICIOUS`, `THREAT`, `UNKNOWN`), `SEVERITY` (1–5 with OCSF labels), and deterministic `CONFIDENCE` (`LOW`/`MEDIUM`/`HIGH`).
+- **MITRE ATT&CK toggle:** switching ATT&CK mapping on/off in **⚙ Configure** swaps prepared ATT&CK technique variants (validated against the offline `mitre_attack/` Enterprise and Mobile indexes) across all demo batches in real time.
+- **Per-batch and consolidated Final Reports (LaTeX / PDF):** download or preview `.pdf` and `.tex` reports for any completed batch or generate the consolidated Final Report covering all flagged batches (requires `pdflatex` on the host for PDF compilation).
+- **Pre-populated analyst chat:** summarizes the incident chain, sensor tampering, and `Ransomware.Rex` findings.
+- **Real VM Screen:** the noVNC framebuffer, Start/Stop VM controls, file upload into `virtual_machine/vm_shared/`, and Quick VM Settings operate against the real host `vm_controller`.
 
 ## Usage
 
-The dashboard has four tabs.
+The dashboard provides four tabs:
 
 | Tab | What it does |
 |---|---|
-| **Dashboard** | Live events per source and port, events over time, and the batch list with a severity dot (green 1, yellow 2-3, red 4-5). |
-| **Batch Detail** | Raw events, retrieved RAG category and confidence, the streamed LLM response and the External Search block. |
-| **VM Screen** | The real VM framebuffer over noVNC, Start/Stop VM, fullscreen, CPU and memory charts, file transfer into the guest, and RAM/vCPU/disk settings. |
-| **External Logs** | Analyze logs pasted or loaded from a file, isolated from the live batches. |
+| **Dashboard** | Seeded events per source and port, events over time, sensor health strip, and the batch sidebar with severity dots and Final Report controls. |
+| **Batch Detail** | Raw telemetry events, RAG category and confidence, OCSF classification badges, LLM analysis, External Search block, and PDF/Preview/LaTeX export buttons. |
+| **VM Screen** | Embedded noVNC framebuffer, Start/Stop VM, fullscreen toggle, file upload into `virtual_machine/vm_shared/`, and Quick VM Settings (RAM, vCPUs, disk resize, detonation mode, module lockdown). |
+| **External Logs** | Inspect the two seeded external batches or analyze additional logs pasted or loaded from a file. |
 
-Open **⚙ Configure** to choose the LLM provider and model, set External Search to Disabled, Automatic or Manual, and toggle MITRE ATT&CK mapping. These settings live in memory and reset when the server restarts.
+Open **⚙ Configure** to switch LLM providers (Ollama, OpenAI-compatible, Claude), configure External Search (AbuseIPDB / VirusTotal), or toggle MITRE ATT&CK mapping. Before re-analyzing a batch or sending new chat prompts, select an installed model in **⚙ Configure**.
 
-### Sending a file into the VM
+## VM Screen
 
-The **Send File to VM** card accepts either an absolute path on the host or a file chosen with the native picker. The file lands in `virtual_machine/vm_shared/`, which is shared with the guest over 9p and mounted at `/mnt/shared`. Only that folder is exposed, never your home directory.
-
-### External Search
-
-Reputation lookups run in three modes. **Disabled** is the default. **Automatic** checks up to three indicators per batch and skips known benign infrastructure. **Manual** adds a button to each batch that re-analyzes it with up to five lookups. API keys go in `secrets/` (git-ignored) or in the dashboard panel, where they are never echoed back.
-
-## Architecture
-
-```
-┌──────────────────────────── QEMU VM (guest) ─────────────────────────────┐
-│  guest_monitor      → 9 bpftrace scripts, one per attack pattern          │
-│  supervisor_monitor → supervisor.py (scapy + psutil), network + process   │
-│  every stream is encrypted and sent through its own virtio-serial port    │
-└────────────────────────────────────┬──────────────────────────────────────┘
-                                     │ virtio-serial
-┌────────────────────────────────────▼──────────────────────────────────────┐
-│                                   Host                                    │
-│  vm_controller      → starts and stops the VM, records the serial ports   │
-│  host_listener      → decrypts the eBPF ports (ch1-ch9)                   │
-│  supervisor_listener→ decrypts the network ports (ch10+)                  │
-│  pipeline_web.py    → batching, RAG, LLM, dashboard and SSE               │
-└───────────────────────────────────────────────────────────────────────────┘
-```
-
-Every detection category has its own virtio-serial port, so an event's origin is known before it reaches the LLM. Serial is the only way out of the guest: there is no management network and no shared folder for telemetry.
-
-### Telemetry channels
-
-- **eBPF (kernel level).** Nine bpftrace scripts cover dangerous syscalls, Docker socket access, fileless execution, kernel module loading, log tampering, suspicious network activity, privilege escalation, sensitive file access and suspicious execution. Each maps one-to-one to a fact sheet in `RAG_docs/`.
-- **Network (userspace).** `supervisor.py` captures IP, TCP, UDP, ICMP, DNS and ARP packets and correlates each connection with its process, pid, user and command line. Network events are also recognized by content, so a wrong port classification does not hide them.
-
-## How the analysis works
-
-1. **Ingest.** Listener output becomes tagged events (`[ebpf:...]` or `[network:...]`) and is broadcast to the dashboard over SSE.
-2. **Batch.** Every 30 seconds the accumulated events become a batch, of which the last 100 events are analyzed.
-3. **Retrieve.** The LLM first rewrites the raw batch into a short list of security actions (HyDE). Dense and BM25 search are fused with Reciprocal Rank Fusion, reranked by a cross-encoder, and reduced to the best chunk per category, with `HIGH`, `MEDIUM` or `LOW` confidence.
-4. **Enrich (optional).** External Search adds reputation results for public IPs and domains.
-5. **Classify.** The prompt treats each retrieved category as a hypothesis to confirm against the raw log, asks the LLM to correlate `[ebpf]` and `[network]` events from the same process into one causal chain, and returns `VERDICT`, `SEVERITY` and `ANALYSIS`.
-6. **Verify.** The consistency check flags any concrete claim that does not appear in the raw log.
-
-### Knowledge base
-
-`RAG_docs/` holds one Markdown fact sheet per attack category. Each follows the same five sections, which `indexer.py` uses as chunk boundaries: **Script Objective**, **Anomaly Patterns**, **Normal Patterns (Common False Positives)**, **Base Criticality Level** and **Suggested Correlation**. The embedding model is a fine-tune of `nomic-embed-text-v1.5` trained for this short format, so the store holds distilled knowledge rather than raw telemetry. Adding a category means writing a new fact sheet with those exact headers and running `indexer.py` again.
+The VM Screen tab requires `websockify`, a local clone of [noVNC](https://github.com/novnc/noVNC) at `virtual_machine/novnc`, and a configured QEMU disk image path in `virtual_machine/vm_controller.c` (plus optional `ttyd` and `libguestfs-tools`). CPU/memory telemetry charts are hidden while `MALTRACE_DEMO=1` is active.
 
 ## Repository layout
 
 ```
-virtual_machine/      pipeline_web.py, dashboard.html, QEMU controller, listeners,
-                      guest agents and supervisor, noVNC integration, shared folder
-RAG_docs/             fact sheets, one per attack category
-modules/              bpftrace scripts, grouped by topic (07_security holds the nine used)
-mitre_attack/         offline ATT&CK Enterprise technique base
-scripts/              ATT&CK index builder and LID-DS dataset tools
-log_watcher.py        RAG retriever, HyDE and prompt templates
-search_enrichment.py  AbuseIPDB and VirusTotal lookups
-attack_mapping.py     ATT&CK ID validation
-indexer.py            builds the ChromaDB store
-finetune_embeddings.py  fine-tunes the embedding model
-eval_*.py, rubric.md  retrieval and verdict evaluation over synthetic batches
+virtual_machine/          pipeline_web.py, dashboard.html, icons, host C agents
+                          (vm_controller, host_listener, supervisor_listener,
+                          frame_auth.h), and vm_shared/
+android_sandbox/          Android sandbox domain, data and presentation modules
+                          imported by pipeline_web.py
+mitre_attack/             offline ATT&CK Enterprise and Mobile technique indexes
+docs/assets/              dashboard preview screenshot
+batch_digest.py           telemetry parsers, baseline filtering and batch digests
+batch_classification.py   OCSF/Sigma verdict, severity and confidence rules
+final_report.py           consolidated run report aggregation and synthesis
+report_pdf.py             hardened LaTeX rendering and pdflatex PDF builder
+log_watcher.py            RAG retriever, HyDE and prompt templates
+attack_mapping.py         offline ATT&CK technique ID validation
+search_enrichment.py      AbuseIPDB and VirusTotal reputation lookups
+llama.py                  local Ollama client helper
+tests/                    Python unit tests and frame_auth_test.c
 ```
-
-More detail lives in [`CONTEXTO.md`](CONTEXTO.md) (system walkthrough) and [`MITRE.md`](MITRE.md) (ATT&CK integration and its open decision).
-
-## Contributing
-
-Issues and pull requests are welcome. Keep each change focused on a single behavior, and open an issue first for anything that touches the telemetry transport or the guest agents.
 
 ## Safety notes
 
-Maltrace is built to run malware. Use it only on samples and systems you are authorized to analyze, and keep the dashboard off untrusted networks: it binds to `0.0.0.0:8080`, and the VNC bridge on port `6080` gives control of the VM to anyone who can reach it. The embedded host terminal binds to `127.0.0.1` on purpose.
+By default the dashboard and `websockify` bind to `127.0.0.1` (`8080` and `6080`) and the host terminal (`ttyd` on `7682`) is disabled unless `MALTRACE_TTYD=1` is set. Avoid binding the dashboard to untrusted networks without external access control, as the VNC bridge gives interactive control of the VM.
 
 ## License
 

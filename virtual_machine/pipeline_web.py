@@ -23,15 +23,46 @@ import types
 import inspect
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-from log_watcher import RagRetriever, build_prompt_template, format_rag_block, build_process_tree_block, format_incident_block
+from log_watcher import (
+    FINAL_REPORT_PROMPT_TEMPLATE,
+    RagRetriever,
+    build_process_tree_block,
+    build_prompt_template,
+    format_apk_context_block,
+    format_incident_block,
+    format_rag_block,
+)
+from android_sandbox.domain.entities import PLATFORM_ANDROID, PLATFORM_LINUX, VALID_PLATFORMS
+from android_sandbox.presentation.controllers.android_api_controller import AndroidApiController
+from batch_classification import (
+    ClassificationContext,
+    VERDICT_SAFE,
+    VERDICT_SUSPICIOUS,
+    VERDICT_THREAT,
+    classify_batch_response,
+    parse_raw_classification,
+)
 from batch_digest import BaselineProfile, build_digest
+from final_report import (
+    FinalReportError,
+    FinalReportOptions,
+    build_final_report_data,
+    compute_batches_fingerprint,
+    select_complete_batches,
+)
 from attack_mapping import map_attack
 from search_enrichment import (
-    NO_SEARCH_TEXT,
     enrich_automatic,
     enrich_manual,
     format_search_block,
     get_reputation_providers,
+)
+from report_pdf import (
+    ReportBuildError,
+    build_analysis_report,
+    build_analysis_tex,
+    build_final_report_tex,
+    compile_latex_to_pdf,
 )
 
 SERIAL_PORTS_FILE = "serial_ports.list"
@@ -74,12 +105,59 @@ ENV_LLM_KEY_FILE = "MALTRACE_LLM_KEY_FILE"
 INCIDENT_MAX_RECORDS = 5
 INCIDENT_SUMMARY_MAX_CHARS = 600
 INCIDENT_SUSPICIOUS_MIN_SEVERITY = 4
-VERDICT_THREAT = "THREAT"
-VERDICT_SUSPICIOUS = "SUSPICIOUS"
-VERDICT_PATTERN = re.compile(r"VERDICT[\s*:]*(THREAT|SUSPICIOUS|SAFE)", re.IGNORECASE)
-SEVERITY_PATTERN = re.compile(r"SEVERITY[\s*:]*(\d)", re.IGNORECASE)
 ANALYSIS_PATTERN = re.compile(r"ANALYSIS[\s*:]*(.*)", re.IGNORECASE | re.DOTALL)
 APPENDED_WARNING_MARKER = "\n\n\u26a0"
+
+FINAL_REPORT_STATUS_IDLE = "idle"
+FINAL_REPORT_STATUS_GENERATING = "generating"
+FINAL_REPORT_STATUS_READY = "ready"
+FINAL_REPORT_STATUS_ERROR = "error"
+FINAL_REPORT_FILENAME_PREFIX = "maltrace_session_report"
+
+DEMO_FINAL_SYNTHESIS = (
+    "EXECUTIVE_SUMMARY: Across the 10 completed batches of this session, MalTrace recorded two distinct high-severity "
+    "malicious profiles: a multi-stage Linux post-exploitation and defense-evasion chain (Batches #2-#9, peaking at "
+    "THREAT / Severity 5 Critical) and an isolated execution of the 32-bit Go ELF Ransomware.Rex binary WTEpZSFwgb "
+    "(Batch #10, THREAT / Severity 4 High). Because three eBPF sensors were terminated with SIGKILL in Batch #8 and "
+    "remained silent in Batch #9, visibility over sensitive files, logs, and persistence was degraded after Batch #8.\n"
+    "ATTACK_CHAIN: 1. [Batch #2] Unprivileged user activity (vim, PID 3312, UID 1000) opened /etc/shadow (SUSPICIOUS, "
+    "Severity 2).\n"
+    "2. [Batch #3] Process cnfg_updater (PID 4821, PPID 4790) executed /tmp/.X11-unix/.cache/upd8r and escalated to "
+    "root via setresuid(ruid=1000, euid=0, suid=0) without sudo or setuid binaries (THREAT, Severity 4).\n"
+    "3. [Batch #4 -> #5] Child process upd8r (PID 4903, UID 0) loaded a fileless payload from memfd:a3f21c (deleted) "
+    "with PROT_EXEC|PROT_WRITE and opened an outbound C2 beacon to 185.220.101.47:4444 (THREAT, Severity 5).\n"
+    "4. [Batch #6] Parallel unprivileged tooling (curl, PID 5210, UID 1000) probed /var/run/docker.sock (SUSPICIOUS, "
+    "Severity 3).\n"
+    "5. [Batch #7 -> #9] The root upd8r process (PID 4903) truncated /var/log/auth.log and /home/cerise/.bash_history, "
+    "killed three bpftrace sensors (log_tampering, sensitive_file_acess, persistence_activity) with SIGKILL, and "
+    "triggered 15 rejected frames (12 bad_mac, 3 replay) on the terminated channel (THREAT, Severity 5).\n"
+    "6. [Batch #10] Separately, chmod (PID 2072) and nohup (PID 2074) launched /tmp/rex_box/WTEpZSFwgb, which queried "
+    "ipinfo.io, ipv4.icanhazip.com, and www.trackip.net via 127.0.0.53 (attributed directly to PID 2074 by dns_proc) "
+    "to fingerprint the external IP before network isolation halted further scanning (THREAT, Severity 4).\n"
+    "BEHAVIORAL_PROFILE: The primary chain exhibits root privilege escalation, fileless memory execution, C2 beaconing, "
+    "anti-forensics log truncation, and active sensor tampering consistent with Linux cryptojacking and post-exploitation "
+    "intrusion frameworks. Batch #10 exhibits worm and ransomware staging with external IP discovery consistent with "
+    "Linux.Rex; outbound TCP scanning and C2 staging were prevented by sandbox network isolation.\n"
+    "RECOMMENDATIONS: Isolate the affected host and block 185.220.101.47 immediately; preserve /tmp/.X11-unix/.cache/upd8r "
+    "and /tmp/rex_box/WTEpZSFwgb for offline forensic inspection; inspect PID 4903, PID 4821, and PID 2074 process trees; "
+    "audit /var/run/docker.sock permissions; and treat all telemetry after Batch #8 as partially blind until sensors are restored."
+)
+
+
+def _empty_final_report_state():
+    return {
+        "status": FINAL_REPORT_STATUS_IDLE,
+        "fingerprint": "",
+        "include_llm": True,
+        "batch_ids": None,
+        "generated_at": None,
+        "duration": 0.0,
+        "error": "",
+        "synthesis_mode": "",
+        "data": None,
+        "tex": None,
+        "pdf": None,
+    }
 
 
 def read_llm_key_file(path):
@@ -178,12 +256,15 @@ class PipelineState:
         self.vm_config = {"ram_mb": 8192, "cpus": 6, "detonation": True,
                           "restore_snapshot": "", "module_lockdown": False}
         self.vm_module_lockdown_active = False
+        self.target_platform = PLATFORM_LINUX
+        self.detonation_t0 = None
         self.attack_config = {"enabled": False}
         self.search_config = {
             "mode": "disabled",
             "abuseipdb_api_key": "",
             "virustotal_api_key": "",
         }
+        self.final_report = _empty_final_report_state()
 
     def get_status(self):
         with self.lock:
@@ -239,11 +320,53 @@ class PipelineState:
                     "active": self.vm_module_lockdown_active,
                 },
                 "vm_last_restore": self.vm_last_restore,
+                "platform": self.target_platform,
+                "detonation_t0": self.detonation_t0,
+                "android": android_controller.get_status_summary(),
                 "demo_mode": DEMO_MODE,
                 "ttyd_enabled": TTYD_ENABLED,
                 "ttyd_url": f"http://{TTYD_HOST}:{TTYD_PORT}/" if TTYD_ENABLED else "",
             }
 
+
+def ingest_android_telemetry_event(tag, display_line):
+    if not display_line:
+        return
+    if ":" in tag:
+        effective_source = tag.split(":", 1)[0]
+    else:
+        effective_source = "network" if _is_network_event(display_line) else "ebpf"
+    now = time.time()
+    with state.lock:
+        state.total_events += 1
+        state.last_event_time = now
+        state.current_batch.append(f"[{tag}] {display_line}")
+        state.events.append({
+            "id": state.total_events,
+            "timestamp": now,
+            "port": tag,
+            "source": effective_source,
+            "data": display_line,
+        })
+        state.events_per_port[tag] = state.events_per_port.get(tag, 0) + 1
+        if effective_source == "network":
+            state.network_count += 1
+        else:
+            state.ebpf_count += 1
+        ev_id = state.total_events
+    broadcast_sse("event", {
+        "id": ev_id,
+        "timestamp": now,
+        "port": tag,
+        "source": effective_source,
+        "data": display_line[:500],
+    })
+
+
+android_controller = AndroidApiController(
+    state_dir=os.path.dirname(os.path.abspath(__file__)),
+    on_telemetry_event=ingest_android_telemetry_event,
+)
 
 state = PipelineState()
 external_channel = types.SimpleNamespace(analysis_busy=False, analysis_tokens=0, analysis_start_time=0)
@@ -255,6 +378,21 @@ PROCESS_TREE_EVENTS = 100
 UNPARSED_FALLBACK_SHARE = 0.5
 EXTERNAL_FALLBACK_HEADER = "== RAW LOG TAIL (last {count} lines; most lines were not recognised as MalTrace telemetry) =="
 BATCH_STATUS_COMPLETE = "complete"
+REPORT_CACHE_KEY = "report_cache"
+REPORT_MAX_CONCURRENT_BUILDS = 2
+REPORT_BUILD_TIMEOUT_SECONDS = 30
+REPORT_FORMAT_PDF = "pdf"
+REPORT_FORMAT_TEX = "tex"
+REPORT_SUFFIX_FORMATS = {
+    "report.pdf": REPORT_FORMAT_PDF,
+    "report.tex": REPORT_FORMAT_TEX,
+}
+REPORT_CONTENT_TYPES = {
+    REPORT_FORMAT_PDF: "application/pdf",
+    REPORT_FORMAT_TEX: "application/x-tex; charset=utf-8",
+}
+REPORT_ERROR_DETAILS_MAX_CHARS = 600
+report_build_semaphore = threading.Semaphore(REPORT_MAX_CONCURRENT_BUILDS)
 
 rag_retriever = None
 rag_ready = threading.Event()
@@ -281,7 +419,7 @@ def spawn_process(binary_name, ports):
         print(f"[pipeline_web] Warning: {binary_path} not found, skipping")
         return None
     cmd = [binary_path] + ports
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    proc = subprocess.Popen(cmd, cwd=script_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
     return proc
 
 
@@ -564,7 +702,7 @@ def vm_metrics_thread():
         if DEMO_MODE or not state.vm_running:
             prev_ticks = None
             continue
-        pid = read_qemu_pid()
+        pid = android_controller.get_pid() if state.target_platform == PLATFORM_ANDROID else read_qemu_pid()
         sample = sample_qemu_proc(pid) if pid else None
         if sample is None:
             prev_ticks = None
@@ -590,10 +728,26 @@ def vm_start_worker():
         state.vm_busy = True
         state.vm_paused = False
         state.vm_last_error = ""
+        platform = state.target_platform
         restore_tag = state.vm_config["restore_snapshot"]
         module_lockdown_used = state.vm_config["module_lockdown"]
+        state.detonation_t0 = None
         clear_run_memory_locked()
-    broadcast_sse("vm_status", {"vm_running": False, "vm_busy": True})
+    broadcast_sse("vm_status", {"vm_running": False, "vm_busy": True, "platform": platform})
+
+    if platform == PLATFORM_ANDROID:
+        ok, output = android_controller.start_sandbox()
+        with state.lock:
+            state.vm_busy = False
+            if ok:
+                state.vm_running = True
+                state.host_running = True
+                state.supervisor_running_count = 1
+            else:
+                state.vm_last_error = output
+        print(f"[pipeline_web] Android AVD start {'succeeded' if ok else 'failed: ' + output}")
+        broadcast_sse("vm_status", {"vm_running": state.vm_running, "vm_busy": False, "platform": platform})
+        return
 
     if restore_tag:
         restored, restore_output = run_qemu_img_snapshot(["-a", restore_tag])
@@ -633,10 +787,17 @@ def vm_stop_worker():
         if not state.vm_running or state.vm_busy:
             return
         state.vm_busy = True
-    broadcast_sse("vm_status", {"vm_running": True, "vm_busy": True})
+        platform = state.target_platform
+    broadcast_sse("vm_status", {"vm_running": True, "vm_busy": True, "platform": platform})
 
-    stop_listeners()
-    ok, output = run_vm_controller("stop")
+    if platform == PLATFORM_ANDROID:
+        ok, output = android_controller.stop_sandbox()
+        with state.lock:
+            state.host_running = False
+            state.supervisor_running_count = 0
+    else:
+        stop_listeners()
+        ok, output = run_vm_controller("stop")
 
     with state.lock:
         state.vm_running = False
@@ -890,7 +1051,7 @@ def send_to_llm(prompt, on_token, on_done):
                            "https://api.openai.com/v1/chat/completions", on_token, on_done)
     elif provider == "gemini":
         _llm_openai_compat(prompt, model, api_key,
-                           f"https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                           "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
                            on_token, on_done)
     elif provider == "claude":
         _llm_claude(prompt, model, api_key, cfg.get("effort", ""), on_token, on_done)
@@ -910,6 +1071,12 @@ def _llm_sync_strict(prompt):
     if out.get("error"):
         raise RuntimeError(out["error"])
     return out.get("text")
+
+
+def _llm_sync_with_error(prompt):
+    out = {"text": None, "error": None}
+    send_to_llm(prompt, lambda _token: None, lambda text, err: out.update({"text": text, "error": err}))
+    return out["text"], out["error"]
 
 
 def init_rag_thread():
@@ -1008,9 +1175,13 @@ def batch_timer_thread():
             if not state.current_batch:
                 continue
             state.batch_counter += 1
+            now_ts = time.time()
+            platform = state.target_platform
             batch = {
                 "id": state.batch_counter,
-                "timestamp": time.time(),
+                "timestamp": now_ts,
+                "platform": platform,
+                "post_t0": bool(state.detonation_t0 is not None and now_ts >= state.detonation_t0),
                 "events": list(state.current_batch),
                 "event_count": len(state.current_batch),
                 "response": "",
@@ -1018,12 +1189,16 @@ def batch_timer_thread():
                 "tokens": 0,
                 "duration": 0,
             }
+            if platform == PLATFORM_ANDROID:
+                batch["android_context"] = android_controller.build_batch_context()
             state.batches.append(batch)
             state.current_batch = []
 
         broadcast_sse("batch_created", {
             "id": batch["id"],
             "timestamp": batch["timestamp"],
+            "platform": batch["platform"],
+            "post_t0": batch["post_t0"],
             "event_count": batch["event_count"],
             "status": "queued"
         })
@@ -1125,12 +1300,225 @@ def unique_lines_text(events):
     return "\n".join(dict.fromkeys(events))
 
 
+def _public_batch_dict(batch):
+    return {k: v for k, v in batch.items() if k != REPORT_CACHE_KEY}
+
+
+def _public_llm_info_locked():
+    return {k: v for k, v in state.llm_config.items() if k != "api_key"}
+
+
+def _find_batch_locked(batch_id, external):
+    collection = state.external_batches if external else state.batches
+    return next((b for b in collection if b["id"] == batch_id), None)
+
+
+def _get_cached_report(batch_id, external, expected_response, fmt):
+    with state.lock:
+        batch = _find_batch_locked(batch_id, external)
+        if batch is None or batch.get("response") != expected_response:
+            return None
+        return (batch.get(REPORT_CACHE_KEY) or {}).get(fmt)
+
+
+def _store_report_cache(batch_id, external, expected_response, updates):
+    with state.lock:
+        batch = _find_batch_locked(batch_id, external)
+        if batch is None:
+            return
+        if batch.get("status") != BATCH_STATUS_COMPLETE:
+            return
+        if batch.get("response") != expected_response:
+            return
+        cache = batch.setdefault(REPORT_CACHE_KEY, {})
+        cache.update(updates)
+
+
+def _eligible_final_report_counts_locked():
+    counts = {
+        "total_complete": 0,
+        "threat": 0,
+        "suspicious": 0,
+        "safe": 0,
+        "unknown": 0,
+    }
+    for batch in state.batches:
+        if batch.get("status") != BATCH_STATUS_COMPLETE:
+            continue
+        counts["total_complete"] += 1
+        cls = batch.get("classification")
+        if isinstance(cls, dict) and cls.get("verdict"):
+            verdict = str(cls["verdict"]).upper()
+        else:
+            verdict = parse_raw_classification(batch.get("response") or "").verdict
+        if verdict == VERDICT_THREAT:
+            counts["threat"] += 1
+        elif verdict == VERDICT_SUSPICIOUS:
+            counts["suspicious"] += 1
+        elif verdict == VERDICT_SAFE:
+            counts["safe"] += 1
+        else:
+            counts["unknown"] += 1
+    return counts
+
+
+def _current_final_fingerprint_locked(batch_ids=None, include_llm=True):
+    try:
+        return compute_batches_fingerprint(state.batches, batch_ids=batch_ids, include_llm=include_llm)
+    except FinalReportError:
+        return ""
+
+
+def get_final_report_status():
+    with state.lock:
+        fr = state.final_report
+        counts = _eligible_final_report_counts_locked()
+        current_fp = _current_final_fingerprint_locked(
+            batch_ids=fr["batch_ids"],
+            include_llm=fr["include_llm"],
+        )
+        stale = (
+            fr["status"] == FINAL_REPORT_STATUS_READY
+            and bool(fr["fingerprint"])
+            and current_fp != fr["fingerprint"]
+        )
+        data = fr["data"]
+        run_cls = data.get("run_classification") if isinstance(data, dict) else None
+        flagged_count = len(data.get("flagged_batch_ids") or []) if isinstance(data, dict) else (counts["threat"] + counts["suspicious"])
+        warnings = list(data.get("synthesis_factual_warnings") or []) if isinstance(data, dict) else []
+        return {
+            "status": fr["status"],
+            "stale": stale,
+            "include_llm": fr["include_llm"],
+            "batch_ids": list(fr["batch_ids"]) if fr["batch_ids"] is not None else None,
+            "generated_at": fr["generated_at"],
+            "duration": fr["duration"],
+            "error": fr["error"],
+            "synthesis_mode": fr["synthesis_mode"],
+            "has_tex": fr["tex"] is not None,
+            "has_pdf": fr["pdf"] is not None,
+            "eligible_counts": counts,
+            "flagged_count": flagged_count,
+            "run_classification": run_cls,
+            "synthesis_factual_warnings": warnings,
+        }
+
+
+def _final_report_worker(snapshots, llm_info, fingerprint, include_llm, batch_ids):
+    started = time.time()
+    try:
+        preset = DEMO_FINAL_SYNTHESIS if (DEMO_MODE and batch_ids is None) else None
+        options = FinalReportOptions(
+            batch_ids=batch_ids,
+            include_llm=include_llm,
+            llm_info=llm_info,
+            llm_caller=_llm_sync_with_error if include_llm else None,
+            prompt_template=FINAL_REPORT_PROMPT_TEMPLATE if include_llm else None,
+            factual_checker=check_factual_consistency,
+            preset_synthesis=preset,
+        )
+        report_data = build_final_report_data(snapshots, options)
+        tex_source = build_final_report_tex(report_data)
+        duration = round(time.time() - started, 2)
+        with state.lock:
+            state.final_report.update({
+                "status": FINAL_REPORT_STATUS_READY,
+                "fingerprint": fingerprint,
+                "include_llm": include_llm,
+                "batch_ids": list(batch_ids) if batch_ids is not None else None,
+                "generated_at": report_data["generated_at"],
+                "duration": duration,
+                "error": "",
+                "synthesis_mode": report_data["synthesis_mode"],
+                "data": report_data,
+                "tex": tex_source,
+                "pdf": None,
+            })
+        broadcast_sse("final_report_done", get_final_report_status())
+    except Exception as exc:
+        duration = round(time.time() - started, 2)
+        with state.lock:
+            state.final_report.update({
+                "status": FINAL_REPORT_STATUS_ERROR,
+                "duration": duration,
+                "error": str(exc),
+                "data": None,
+                "tex": None,
+                "pdf": None,
+            })
+        broadcast_sse("final_report_error", get_final_report_status())
+
+
+def start_final_report_generation(include_llm=True, batch_ids=None):
+    with state.lock:
+        selected = select_complete_batches(state.batches, batch_ids=batch_ids)
+        if not selected:
+            raise FinalReportError("No completed batches available to build a session report")
+        fingerprint = compute_batches_fingerprint(state.batches, batch_ids=batch_ids, include_llm=include_llm)
+        fr = state.final_report
+        if fr["status"] == FINAL_REPORT_STATUS_GENERATING:
+            return FINAL_REPORT_STATUS_GENERATING
+        if (
+            fr["status"] == FINAL_REPORT_STATUS_READY
+            and fr["fingerprint"] == fingerprint
+            and fr["tex"] is not None
+        ):
+            return FINAL_REPORT_STATUS_READY
+        snapshots = [_public_batch_dict(b) for b in selected]
+        llm_info = _public_llm_info_locked()
+        state.final_report.update({
+            "status": FINAL_REPORT_STATUS_GENERATING,
+            "fingerprint": fingerprint,
+            "include_llm": bool(include_llm),
+            "batch_ids": list(batch_ids) if batch_ids is not None else None,
+            "error": "",
+        })
+    broadcast_sse("final_report_start", get_final_report_status())
+    threading.Thread(
+        target=_final_report_worker,
+        args=(snapshots, llm_info, fingerprint, bool(include_llm), batch_ids),
+        daemon=True,
+    ).start()
+    return FINAL_REPORT_STATUS_GENERATING
+
+
+def parse_final_report_request(data):
+    if not isinstance(data, dict):
+        raise FinalReportError("Body must be a JSON object")
+    include_llm = data.get("include_llm", True)
+    if not isinstance(include_llm, bool):
+        raise FinalReportError("include_llm must be a boolean")
+    batch_ids = data.get("batch_ids")
+    if batch_ids is not None:
+        if not isinstance(batch_ids, list) or any(
+            isinstance(item, bool) or not isinstance(item, int) for item in batch_ids
+        ):
+            raise FinalReportError("batch_ids must be a list of integers")
+    return include_llm, batch_ids
+
+
+def _parse_report_route(path_only):
+    if not path_only.startswith("/"):
+        return None
+    parts = path_only[1:].split("/")
+    if len(parts) != 4 or parts[0] != "api":
+        return None
+    if parts[1] not in ("batch", "external"):
+        return None
+    fmt = REPORT_SUFFIX_FORMATS.get(parts[3])
+    if fmt is None:
+        return None
+    return parts[2], fmt, parts[1] == "external"
+
+
 def fail_batch(batch, error, sse):
     with state.lock:
         batch["response"] = f"Error: could not build the batch summary: {type(error).__name__}: {error}"
         batch["status"] = "error"
         batch["factual_warnings"] = []
         batch["attack"] = None
+        batch["classification"] = None
+        batch.pop(REPORT_CACHE_KEY, None)
     sse("analysis_done", {
         "batch_id": batch["id"],
         "status": batch["status"],
@@ -1139,6 +1527,7 @@ def fail_batch(batch, error, sse):
         "response": batch["response"],
         "factual_warnings": [],
         "attack": None,
+        "classification": None,
     })
 
 
@@ -1150,7 +1539,11 @@ def digest_accepts_expected_sensors():
     return "expected_sensors" in inspect.signature(build_digest).parameters
 
 
-def build_main_digest(events):
+def digest_accepts_platform():
+    return "platform" in inspect.signature(build_digest).parameters
+
+
+def build_main_digest(events, platform=PLATFORM_LINUX):
     baseline_profile = current_baseline_profile()
     if not digest_accepts_monitor_pids():
         return build_digest(events, baseline=baseline_profile)
@@ -1159,6 +1552,14 @@ def build_main_digest(events):
         expected_sensors = frozenset(state.heartbeat_sensors)
     if not digest_accepts_expected_sensors():
         return build_digest(events, baseline=baseline_profile, known_monitor_pids=known_monitor_pids)
+    if digest_accepts_platform():
+        return build_digest(
+            events,
+            baseline=baseline_profile,
+            known_monitor_pids=known_monitor_pids,
+            expected_sensors=expected_sensors,
+            platform=platform,
+        )
     return build_digest(
         events, baseline=baseline_profile, known_monitor_pids=known_monitor_pids, expected_sensors=expected_sensors,
     )
@@ -1181,13 +1582,10 @@ def accumulate_monitor_pids(stats):
 
 
 def parse_analysis_fields(text):
-    verdict_match = VERDICT_PATTERN.search(text)
-    severity_match = SEVERITY_PATTERN.search(text)
-    analysis_match = ANALYSIS_PATTERN.search(text)
-    verdict = verdict_match.group(1).upper() if verdict_match else None
-    severity = int(severity_match.group(1)) if severity_match else None
+    raw = parse_raw_classification(text)
+    analysis_match = ANALYSIS_PATTERN.search(text or "")
     analysis = analysis_match.group(1).split(APPENDED_WARNING_MARKER)[0] if analysis_match else ""
-    return verdict, severity, " ".join(analysis.split())
+    return raw.verdict, raw.severity, " ".join(analysis.split())
 
 
 def is_incident_verdict(verdict, severity):
@@ -1196,14 +1594,23 @@ def is_incident_verdict(verdict, severity):
     return verdict == VERDICT_SUSPICIOUS and severity is not None and severity >= INCIDENT_SUSPICIOUS_MIN_SEVERITY
 
 
-def record_incident(batch_id, text):
-    verdict, severity, analysis = parse_analysis_fields(text)
+def record_incident(batch_id, text, classification=None):
+    parsed_verdict, parsed_severity, analysis = parse_analysis_fields(text)
+    if isinstance(classification, dict):
+        verdict = classification.get("verdict")
+        severity = classification.get("severity")
+        confidence = classification.get("confidence")
+    else:
+        verdict = parsed_verdict
+        severity = parsed_severity
+        confidence = None
     if not is_incident_verdict(verdict, severity):
         return
     record = {
         "batch_id": batch_id,
         "verdict": verdict,
         "severity": severity if severity is not None else 0,
+        "confidence": confidence,
         "time": time.time(),
         "summary": analysis[:INCIDENT_SUMMARY_MAX_CHARS],
     }
@@ -1221,11 +1628,14 @@ def incident_context_text():
 def run_analysis(batch, force_manual_search=False, external=False):
     chan = external_channel if external else state
     sse = (lambda name, data: broadcast_sse("ext_" + name, data)) if external else broadcast_sse
+    with state.lock:
+        batch.pop(REPORT_CACHE_KEY, None)
+        platform = batch.get("platform") or (PLATFORM_LINUX if external else state.target_platform)
     try:
         if external:
-            digest = build_digest(batch["events"], baseline=None)
+            digest = build_digest(batch["events"], baseline=None, platform=platform) if digest_accepts_platform() else build_digest(batch["events"], baseline=None)
         else:
-            digest = build_main_digest(batch["events"])
+            digest = build_main_digest(batch["events"], platform=platform)
             accumulate_monitor_pids(digest.stats)
             accumulate_heartbeat_sensors(digest.stats)
     except Exception as error:
@@ -1233,7 +1643,9 @@ def run_analysis(batch, force_manual_search=False, external=False):
         raise
     analysis_text = build_analysis_text(batch["events"], digest, external)
     evidence_text = unique_lines_text(batch["events"])
-    factual_sources = digest.text + "\n" + evidence_text
+    apk_profile = (batch.get("android_context") or {}).get("apk_profile") if platform == PLATFORM_ANDROID else None
+    apk_context = format_apk_context_block(apk_profile) if platform == PLATFORM_ANDROID else ""
+    factual_sources = digest.text + "\n" + evidence_text + ("\n" + apk_context if apk_context else "")
     process_tree = build_process_tree_block(batch["events"][-PROCESS_TREE_EVENTS:])
 
     with state.lock:
@@ -1241,13 +1653,18 @@ def run_analysis(batch, force_manual_search=False, external=False):
         chan.analysis_tokens = 0
         chan.analysis_start_time = time.time()
         batch["status"] = "analyzing"
+        batch["platform"] = platform
+        batch["digest_text"] = digest.text
         batch["digest_stats"] = digest.stats
+        batch["llm_provider"] = state.llm_config.get("provider", "")
+        batch["llm_model"] = state.llm_config.get("model", "")
+        batch.pop(REPORT_CACHE_KEY, None)
 
     sse("analysis_start", {"batch_id": batch["id"]})
 
     rag_ready.wait()
     if rag_retriever is not None:
-        retrieval = rag_retriever.retrieve_context(analysis_text)
+        retrieval = rag_retriever.retrieve_context(analysis_text, platform=platform)
     else:
         retrieval = {
             "context": "RAG context is unavailable due to an initialization error.",
@@ -1281,14 +1698,15 @@ def run_analysis(batch, force_manual_search=False, external=False):
         if force_manual_search:
             search_result = enrich_manual(evidence_text, reputation_providers)
         else:
-            search_result = enrich_automatic(evidence_text, reputation_providers)
+            search_result = enrich_automatic(evidence_text, reputation_providers, platform=platform)
 
     with state.lock:
         batch["search"] = search_result
     sse("search_context", {"batch_id": batch["id"], "search": search_result})
 
-    prompt = build_prompt_template(attack_enabled).format(
+    prompt = build_prompt_template(attack_enabled, platform=platform).format(
         rag_context=format_rag_block(retrieval),
+        apk_context=apk_context,
         process_tree=process_tree,
         search_context=format_search_block(search_result),
         log_content=analysis_text,
@@ -1314,6 +1732,17 @@ def run_analysis(batch, force_manual_search=False, external=False):
 
     def on_done(text, error):
         warnings = verify_response(text) if text else []
+        classification = None
+        if text:
+            classification = classify_batch_response(
+                text,
+                ClassificationContext(
+                    digest_stats=digest.stats,
+                    rag=batch.get("rag"),
+                    search=search_result,
+                    external=external,
+                ),
+            ).to_dict()
         with state.lock:
             chan.analysis_busy = False
             duration = round(time.time() - chan.analysis_start_time, 1)
@@ -1326,16 +1755,19 @@ def run_analysis(batch, force_manual_search=False, external=False):
                 batch["response"] = text
                 batch["status"] = "complete"
                 batch["factual_warnings"] = warnings
-                batch["attack"] = map_attack(text) if attack_enabled else None
+                batch["attack"] = map_attack(text, platform=platform) if attack_enabled else None
+                batch["classification"] = classification
             else:
                 batch["response"] = f"Error: {error}"
                 batch["status"] = "error"
                 batch["factual_warnings"] = []
                 batch["attack"] = None
+                batch["classification"] = None
             batch["duration"] = duration
+            batch.pop(REPORT_CACHE_KEY, None)
 
         if not external and batch["status"] == BATCH_STATUS_COMPLETE:
-            record_incident(batch["id"], text)
+            record_incident(batch["id"], text, classification)
 
         sse("analysis_done", {
             "batch_id": batch["id"],
@@ -1345,7 +1777,12 @@ def run_analysis(batch, force_manual_search=False, external=False):
             "response": batch["response"],
             "factual_warnings": batch["factual_warnings"],
             "attack": batch["attack"],
+            "classification": batch["classification"],
         })
+
+    with state.lock:
+        batch["llm_provider"] = state.llm_config.get("provider", "")
+        batch["llm_model"] = state.llm_config.get("model", "")
 
     send_to_llm(prompt, on_token, on_done)
 
@@ -1376,7 +1813,16 @@ def run_chat(message):
             "tokens": state.chat_tokens
         })
 
-    send_to_llm(message, on_token, on_done)
+    prompt_message = message
+    with state.lock:
+        active_platform = state.target_platform
+    if active_platform == PLATFORM_ANDROID:
+        apk_profile = android_controller.get_active_apk_dict()
+        apk_block = format_apk_context_block(apk_profile)
+        if apk_block:
+            prompt_message = f"{apk_block}\nAnalyst question:\n{message}"
+
+    send_to_llm(prompt_message, on_token, on_done)
 
 
 class DashboardHandler(http.server.BaseHTTPRequestHandler):
@@ -1392,6 +1838,12 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        path_only, _, query = self.path.partition("?")
+        report_route = _parse_report_route(path_only)
+        if report_route is not None:
+            raw_id, fmt, external = report_route
+            self.dispatch_analysis_report(raw_id, fmt, external, query)
+            return
         if self.path == "/":
             self.serve_dashboard()
         elif self.path == "/api/status":
@@ -1401,24 +1853,28 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
                 batch_list = [{
                     "id": b["id"],
                     "timestamp": b["timestamp"],
+                    "platform": b.get("platform", PLATFORM_LINUX),
+                    "post_t0": bool(b.get("post_t0", False)),
                     "event_count": b["event_count"],
                     "status": b["status"],
                     "duration": b.get("duration", 0),
                     "tokens": b.get("tokens", 0),
                     "response": b.get("response", ""),
+                    "classification": b.get("classification"),
                     "search_performed": bool((b.get("search") or {}).get("performed")),
                 } for b in state.batches]
             self.send_json(batch_list)
-        elif self.path.startswith("/api/batch/"):
+        elif path_only.startswith("/api/batch/"):
             try:
-                batch_id = int(self.path.split("/")[-1])
+                batch_id = int(path_only.split("/")[-1])
             except ValueError:
                 self.send_json({"error": "Invalid batch ID"}, 400)
                 return
             with state.lock:
                 batch = next((b for b in state.batches if b["id"] == batch_id), None)
-            if batch:
-                self.send_json(batch)
+                payload = _public_batch_dict(batch) if batch else None
+            if payload:
+                self.send_json(payload)
             else:
                 self.send_json({"error": "Batch not found"}, 404)
         elif self.path == "/api/external":
@@ -1433,23 +1889,33 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
                     "duration": b.get("duration", 0),
                     "tokens": b.get("tokens", 0),
                     "response": b.get("response", ""),
+                    "classification": b.get("classification"),
                     "search_performed": bool((b.get("search") or {}).get("performed")),
                 } for b in state.external_batches]
             self.send_json(items)
-        elif self.path.startswith("/api/external/"):
+        elif path_only.startswith("/api/external/"):
             try:
-                batch_id = int(self.path.split("/")[-1])
+                batch_id = int(path_only.split("/")[-1])
             except ValueError:
                 self.send_json({"error": "Invalid batch ID"}, 400)
                 return
             with state.lock:
                 batch = next((b for b in state.external_batches if b["id"] == batch_id), None)
-            if batch:
-                self.send_json(batch)
+                payload = _public_batch_dict(batch) if batch else None
+            if payload:
+                self.send_json(payload)
             else:
                 self.send_json({"error": "Batch not found"}, 404)
         elif self.path == "/api/export/batches.zip":
             self.handle_export_zip()
+        elif path_only == "/api/report/final/status":
+            self.send_json(get_final_report_status())
+        elif path_only == "/api/report/final.tex":
+            self.handle_final_report_download(REPORT_FORMAT_TEX, inline=False)
+        elif path_only == "/api/report/final.pdf":
+            params = urllib.parse.parse_qs(query)
+            inline = params.get("inline", [""])[0].lower() in ("1", "true")
+            self.handle_final_report_download(REPORT_FORMAT_PDF, inline=inline)
         elif self.path == "/api/llm/config":
             with state.lock:
                 cfg = dict(state.llm_config)
@@ -1472,6 +1938,37 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
             self.send_json(cfg)
         elif self.path == "/api/vm/snapshots":
             self.handle_list_snapshots()
+        elif path_only == "/api/platform":
+            with state.lock:
+                self.send_json({
+                    "platform": state.target_platform,
+                    "available": list(VALID_PLATFORMS),
+                    "vm_running": state.vm_running,
+                    "vm_busy": state.vm_busy,
+                })
+        elif path_only == "/api/android/avds":
+            code, payload = android_controller.handle_list_avds()
+            self.send_json(payload, code)
+        elif path_only == "/api/android/capabilities":
+            code, payload = android_controller.handle_check_capabilities()
+            self.send_json(payload, code)
+        elif path_only == "/api/android/config":
+            code, payload = android_controller.handle_get_config()
+            self.send_json(payload, code)
+        elif path_only in ("/api/android/screen.png", "/api/android/screenshot.png"):
+            force = path_only.endswith("screenshot.png")
+            code, png_bytes, err = android_controller.handle_screen_png(force=force)
+            if code != 200:
+                self.send_json({"error": err}, code)
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Cache-Control", "no-store")
+                if force:
+                    self.send_header("Content-Disposition", 'attachment; filename="android_screenshot.png"')
+                self.send_header("Content-Length", str(len(png_bytes)))
+                self.end_headers()
+                self.wfile.write(png_bytes)
         elif self.path == "/api/attack/config":
             with state.lock:
                 cfg = dict(state.attack_config)
@@ -1503,12 +2000,19 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(content_len))
 
     def handle_list_snapshots(self):
+        with state.lock:
+            platform = state.target_platform
+            running = state.vm_running
+        if platform == PLATFORM_ANDROID:
+            code, payload = android_controller.handle_list_snapshots()
+            payload["vm_running"] = running
+            payload["platform"] = PLATFORM_ANDROID
+            self.send_json(payload, code)
+            return
         snapshots, error = list_snapshots()
         if snapshots is None:
             self.send_json({"error": error}, 500)
             return
-        with state.lock:
-            running = state.vm_running
         self.send_json({"disk": VM_QCOW2_PATH, "snapshots": snapshots, "vm_running": running})
 
     def snapshot_guard(self, tag, must_exist):
@@ -1540,12 +2044,24 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
         tag = self.read_snapshot_tag()
         if tag is None:
             return
+        with state.lock:
+            platform = state.target_platform
+        if platform == PLATFORM_ANDROID:
+            code, payload = android_controller.handle_create_snapshot(tag)
+            self.send_json(payload, code)
+            return
         if self.snapshot_guard(tag, must_exist=False):
             self.run_snapshot_action("-c", tag, "created")
 
     def handle_restore_snapshot(self):
         tag = self.read_snapshot_tag()
         if tag is None:
+            return
+        with state.lock:
+            platform = state.target_platform
+        if platform == PLATFORM_ANDROID:
+            code, payload = android_controller.handle_restore_snapshot(tag)
+            self.send_json(payload, code)
             return
         if self.snapshot_guard(tag, must_exist=True):
             self.run_snapshot_action("-a", tag, "restored")
@@ -1562,14 +2078,17 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
 
     def handle_pause_resume(self, pause):
         with state.lock:
-            running, paused = state.vm_running, state.vm_paused
+            running, paused, platform = state.vm_running, state.vm_paused, state.target_platform
         if pause and (not running or paused):
             self.send_json({"error": "VM not running or already paused"}, 409)
             return
         if not pause and not paused:
             self.send_json({"error": "VM is not paused"}, 409)
             return
-        ok, error = qmp_command("stop" if pause else "cont")
+        if platform == PLATFORM_ANDROID:
+            ok, error = android_controller.pause_sandbox() if pause else android_controller.resume_sandbox()
+        else:
+            ok, error = qmp_command("stop" if pause else "cont")
         if not ok:
             self.send_json({"error": error}, 500)
             return
@@ -1583,6 +2102,12 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
             tag = urllib.parse.unquote(self.path[len("/api/vm/snapshots/"):])
             if not SNAPSHOT_TAG_PATTERN.match(tag):
                 self.send_json({"error": "invalid tag"}, 400)
+                return
+            with state.lock:
+                platform = state.target_platform
+            if platform == PLATFORM_ANDROID:
+                code, payload = android_controller.handle_delete_snapshot(tag)
+                self.send_json(payload, code)
             elif self.snapshot_guard(tag, must_exist=True):
                 self.run_snapshot_action("-d", tag, "deleted")
         elif self.path == "/api/baseline":
@@ -1646,6 +2171,81 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
                   f"effort={current_effort or 'default'}", flush=True)
             broadcast_sse("llm_config", {"provider": provider, "model": model, "effort": current_effort})
             self.send_json({"status": "ok", "provider": provider, "model": model, "effort": current_effort})
+        elif self.path == "/api/platform":
+            try:
+                data = self._read_json_body()
+            except Exception:
+                self.send_json({"error": "Invalid JSON"}, 400)
+                return
+            platform = str(data.get("platform") or "").strip().lower()
+            clear_batches = bool(data.get("clear_batches", False))
+            if platform not in VALID_PLATFORMS:
+                self.send_json({"error": "platform must be 'linux' or 'android'"}, 400)
+                return
+            with state.lock:
+                if state.vm_running or state.vm_busy:
+                    self.send_json({"error": "Stop the running sandbox before switching platform"}, 409)
+                    return
+                changed = state.target_platform != platform
+                state.target_platform = platform
+                if changed:
+                    state.detonation_t0 = None
+                    state.baseline = {"profile": None, "batch_ids": []}
+                    clear_run_memory_locked()
+                    if clear_batches:
+                        state.batches = []
+                        state.batch_counter = 0
+                        state.current_batch = []
+                        state.events = []
+                        state.events_per_port = {}
+                        state.total_events = 0
+                        state.ebpf_count = 0
+                        state.network_count = 0
+            broadcast_sse("platform_changed", {"platform": platform, "cleared": clear_batches})
+            self.send_json({"status": "ok", "platform": platform})
+        elif self.path == "/api/android/config":
+            try:
+                data = self._read_json_body()
+            except Exception:
+                self.send_json({"error": "Invalid JSON"}, 400)
+                return
+            code, payload = android_controller.handle_update_config(data)
+            self.send_json(payload, code)
+        elif self.path == "/api/android/apk/inspect":
+            filename = (self.headers.get("X-Filename") or "").strip()
+            length = int(self.headers.get("Content-Length") or 0)
+            content = self.rfile.read(length) if length > 0 else b""
+            code, payload = android_controller.handle_inspect_apk_upload(filename, content)
+            if code == 200:
+                broadcast_sse("android_apk", payload["apk"])
+            self.send_json(payload, code)
+        elif self.path == "/api/android/apk/detonate":
+            try:
+                data = self._read_optional_json_body()
+            except Exception:
+                self.send_json({"error": "Invalid JSON"}, 400)
+                return
+            code, payload = android_controller.handle_detonate_apk(data)
+            if code == 200:
+                t0_ts = payload["detonation"]["t0_timestamp"]
+                with state.lock:
+                    state.detonation_t0 = t0_ts
+                broadcast_sse("detonation_t0", {"t0": t0_ts, "detonation": payload["detonation"]})
+            self.send_json(payload, code)
+        elif self.path == "/api/android/input":
+            try:
+                data = self._read_json_body()
+            except Exception:
+                self.send_json({"error": "Invalid JSON"}, 400)
+                return
+            code, payload = android_controller.handle_input(data)
+            self.send_json(payload, code)
+        elif self.path == "/api/detonation/mark-t0":
+            t0_ts = time.time()
+            with state.lock:
+                state.detonation_t0 = t0_ts
+            broadcast_sse("detonation_t0", {"t0": t0_ts})
+            self.send_json({"status": "ok", "detonation_t0": t0_ts})
         elif self.path == "/api/vm/start":
             with state.lock:
                 busy, running = state.vm_busy, state.vm_running
@@ -1777,6 +2377,20 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
             print(f"[pipeline_web] ATT&CK mapping config updated: enabled={enabled}", flush=True)
             broadcast_sse("attack_config", {"enabled": enabled, "refresh": DEMO_MODE})
             self.send_json({"status": "ok", "enabled": enabled})
+        elif self.path == "/api/report/final/generate":
+            try:
+                body = self._read_optional_json_body()
+                include_llm, batch_ids = parse_final_report_request(body)
+                result_status = start_final_report_generation(include_llm=include_llm, batch_ids=batch_ids)
+            except FinalReportError as error:
+                code = 409 if "No completed batches" in str(error) else 400
+                self.send_json({"error": str(error)}, code)
+                return
+            except ValueError:
+                self.send_json({"error": "Invalid JSON"}, 400)
+                return
+            http_status = 200 if result_status == FINAL_REPORT_STATUS_READY else 202
+            self.send_json(get_final_report_status(), http_status)
         elif self.path == "/api/baseline/capture":
             try:
                 batch_ids = parse_baseline_batch_ids(self._read_optional_json_body())
@@ -1840,13 +2454,18 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
                 return
             with state.lock:
                 batch = next((b for b in state.external_batches if b["id"] == batch_id), None)
+                if batch and batch["status"] in ("complete", "error"):
+                    batch["status"] = "queued"
+                    batch.pop(REPORT_CACHE_KEY, None)
+                    requeued = True
+                else:
+                    requeued = False
             if not batch:
                 self.send_json({"error": "Batch not found"}, 404)
                 return
-            if batch["status"] not in ("complete", "error"):
+            if not requeued:
                 self.send_json({"error": "Batch is still being analyzed"}, 409)
                 return
-            batch["status"] = "queued"
             broadcast_sse("ext_batch_requeued", {"id": batch["id"], "status": "queued"})
             external_queue.put((batch, True))
             self.send_json({"status": "queued"})
@@ -1861,21 +2480,156 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
                 return
             with state.lock:
                 batch = next((b for b in state.batches if b["id"] == batch_id), None)
+                if batch and batch["status"] in ("complete", "error"):
+                    batch["status"] = "queued"
+                    batch.pop(REPORT_CACHE_KEY, None)
+                    requeued = True
+                else:
+                    requeued = False
             if not batch:
                 self.send_json({"error": "Batch not found"}, 404)
                 return
-            if batch["status"] not in ("complete", "error"):
+            if not requeued:
                 self.send_json({"error": "Batch is still being analyzed"}, 409)
                 return
-            batch["status"] = "queued"
             broadcast_sse("batch_requeued", {"id": batch["id"], "status": "queued"})
             analysis_queue.put((batch, True))
             self.send_json({"status": "queued"})
         else:
             self.send_error(404)
+
+    def dispatch_analysis_report(self, raw_id, fmt, external, query):
+        try:
+            batch_id = int(raw_id)
+        except ValueError:
+            self.send_json({"error": "Invalid batch id"}, 400)
+            return
+        params = urllib.parse.parse_qs(query)
+        inline = params.get("inline", [""])[0].lower() in ("1", "true")
+        self.handle_analysis_report(batch_id, fmt, external, inline)
+
+    def _snapshot_report_inputs(self, batch_id, fmt, external):
+        with state.lock:
+            batch = _find_batch_locked(batch_id, external)
+            if batch is None:
+                return None, None, None, None
+            status = batch.get("status")
+            if status != BATCH_STATUS_COMPLETE:
+                return status, None, None, None
+            cached = (batch.get(REPORT_CACHE_KEY) or {}).get(fmt)
+            if cached is not None:
+                return status, cached, None, None
+            snapshot = _public_batch_dict(batch)
+            llm_info = _public_llm_info_locked()
+            return status, None, snapshot, llm_info
+
+    def _build_and_cache_report(self, batch_id, fmt, external, snapshot, llm_info):
+        expected_response = snapshot.get("response")
+        if fmt == REPORT_FORMAT_TEX:
+            tex_src = build_analysis_tex(snapshot, external=external, llm_info=llm_info)
+            _store_report_cache(batch_id, external, expected_response, {REPORT_FORMAT_TEX: tex_src})
+            return tex_src
+        with report_build_semaphore:
+            cached_pdf = _get_cached_report(batch_id, external, expected_response, REPORT_FORMAT_PDF)
+            if cached_pdf is not None:
+                return cached_pdf
+            tex_src, pdf_bytes = build_analysis_report(
+                snapshot,
+                external=external,
+                llm_info=llm_info,
+                timeout_seconds=REPORT_BUILD_TIMEOUT_SECONDS,
+            )
+        _store_report_cache(
+            batch_id,
+            external,
+            expected_response,
+            {REPORT_FORMAT_TEX: tex_src, REPORT_FORMAT_PDF: pdf_bytes},
+        )
+        return pdf_bytes
+
+    def _send_named_report_bytes(self, body, fmt, filename, inline):
+        disposition = "inline" if inline and fmt == REPORT_FORMAT_PDF else "attachment"
+        self.send_response(200)
+        self.send_header("Content-Type", REPORT_CONTENT_TYPES[fmt])
+        self.send_header("Content-Disposition", f'{disposition}; filename="{filename}"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", len(body))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_report_bytes(self, body, fmt, batch_id, external, inline):
+        scope = "external" if external else "batch"
+        filename = f"maltrace_{scope}_report_{batch_id:04d}.{fmt}"
+        self._send_named_report_bytes(body, fmt, filename, inline)
+
+    def handle_final_report_download(self, fmt, inline):
+        with state.lock:
+            fr = state.final_report
+            status = fr["status"]
+            fingerprint = fr["fingerprint"]
+            tex_source = fr["tex"]
+            cached_pdf = fr["pdf"]
+        if status != FINAL_REPORT_STATUS_READY or not tex_source:
+            self.send_json({"error": "Session report is not ready; generate it first"}, 409)
+            return
+        filename = f"{FINAL_REPORT_FILENAME_PREFIX}.{fmt}"
+        if fmt == REPORT_FORMAT_TEX:
+            self._send_named_report_bytes(tex_source.encode("utf-8"), fmt, filename, inline=False)
+            return
+        if cached_pdf is not None:
+            self._send_named_report_bytes(cached_pdf, fmt, filename, inline=inline)
+            return
+        try:
+            with report_build_semaphore:
+                with state.lock:
+                    if state.final_report["fingerprint"] == fingerprint and state.final_report["pdf"] is not None:
+                        pdf_bytes = state.final_report["pdf"]
+                    else:
+                        pdf_bytes = None
+                if pdf_bytes is None:
+                    pdf_bytes = compile_latex_to_pdf(
+                        tex_source,
+                        timeout_seconds=REPORT_BUILD_TIMEOUT_SECONDS,
+                    )
+                    with state.lock:
+                        if state.final_report["fingerprint"] == fingerprint:
+                            state.final_report["pdf"] = pdf_bytes
+        except ReportBuildError as err:
+            details = (err.log_excerpt or "")[:REPORT_ERROR_DETAILS_MAX_CHARS]
+            self.send_json({"error": err.message, "details": details}, 503)
+            return
+        except Exception as err:
+            self.send_json({"error": str(err)}, 500)
+            return
+        self._send_named_report_bytes(pdf_bytes, fmt, filename, inline=inline)
+
+    def handle_analysis_report(self, batch_id, fmt, external, inline):
+        status, cached, snapshot, llm_info = self._snapshot_report_inputs(batch_id, fmt, external)
+        if status is None:
+            self.send_json({"error": "Batch not found"}, 404)
+            return
+        if status != BATCH_STATUS_COMPLETE:
+            self.send_json({"error": "Analysis is not complete yet"}, 409)
+            return
+        if cached is not None:
+            body = cached if isinstance(cached, bytes) else cached.encode("utf-8")
+            self._send_report_bytes(body, fmt, batch_id, external, inline)
+            return
+        try:
+            payload = self._build_and_cache_report(batch_id, fmt, external, snapshot, llm_info)
+        except ReportBuildError as err:
+            details = (err.log_excerpt or "")[:REPORT_ERROR_DETAILS_MAX_CHARS]
+            self.send_json({"error": err.message, "details": details}, 503)
+            return
+        except Exception as err:
+            self.send_json({"error": str(err)}, 500)
+            return
+        body = payload if isinstance(payload, bytes) else payload.encode("utf-8")
+        self._send_report_bytes(body, fmt, batch_id, external, inline)
+
     def handle_export_zip(self):
         with state.lock:
-            batches_snapshot = [dict(b) for b in state.batches]
+            batches_snapshot = [_public_batch_dict(b) for b in state.batches]
 
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -1978,6 +2732,8 @@ class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
 
 
+DEMO_LLM_PROVIDER = "claude"
+DEMO_LLM_MODEL = "claude-haiku-5-5"
 DEMO_VARIANTS = {"main": {}, "external": {}}
 DEMO_ATTACK_IDS_MAIN = [
     "NONE",
@@ -1989,6 +2745,7 @@ DEMO_ATTACK_IDS_MAIN = [
     "T1070.002, T1070.003",
     "T1685",
     "T1685, T1685.003",
+    "T1222.002, T1016.001",
 ]
 DEMO_ATTACK_IDS_EXTERNAL = [
     "T1059.012, T1489, T1486",
@@ -1997,7 +2754,20 @@ DEMO_ATTACK_IDS_EXTERNAL = [
 
 
 def _build_demo_variants(response, attack_ids, tokens):
-    with_attack = re.sub(r"(SEVERITY: \d\n)", lambda m: m.group(1) + f"ATTACK: {attack_ids}\n", response, count=1)
+    if re.search(r"CONFIDENCE:\s*(?:LOW|MEDIUM|HIGH)\n", response):
+        with_attack = re.sub(
+            r"(CONFIDENCE:\s*(?:LOW|MEDIUM|HIGH)\n)",
+            lambda m: m.group(1) + f"ATTACK: {attack_ids}\n",
+            response,
+            count=1,
+        )
+    else:
+        with_attack = re.sub(
+            r"(SEVERITY: \d\n)",
+            lambda m: m.group(1) + f"ATTACK: {attack_ids}\n",
+            response,
+            count=1,
+        )
     return {
         "off": {"response": response, "attack": None, "tokens": tokens},
         "on": {"response": with_attack, "attack": map_attack(with_attack), "tokens": tokens + 10},
@@ -2012,11 +2782,12 @@ def apply_demo_attack_variant(enabled):
                 variants = DEMO_VARIANTS[scope].get(b["id"])
                 if variants:
                     b.update(variants[key])
+                    b.pop(REPORT_CACHE_KEY, None)
 
 
 def seed_demo_batches():
     now = time.time()
-    ts = [now - (9 - i) * 40 for i in range(9)]
+    ts = [now - (9 - i) * 40 for i in range(10)]
 
     sensor_ports = {
         "dangerous_syscalls": "ch1",
@@ -2087,6 +2858,7 @@ def seed_demo_batches():
             "response": (
                 "VERDICT: SAFE\n"
                 "SEVERITY: 1\n"
+                "CONFIDENCE: HIGH\n"
                 "ANALYSIS: All observed activity matches routine system maintenance. cron (PID 612) invoked "
                 "logrotate and /etc/cron.daily/apt-compat at their scheduled window, both running as root with "
                 "expected parent/child ancestry from systemd -> cron -> run-parts. The only network event is an "
@@ -2110,6 +2882,7 @@ def seed_demo_batches():
             "response": (
                 "VERDICT: SUSPICIOUS\n"
                 "SEVERITY: 2\n"
+                "CONFIDENCE: MEDIUM\n"
                 "ANALYSIS: vim (PID 3312, uid 1000) opened /etc/shadow directly, which matches the Sensitive File "
                 "Access category (Base Criticality Level 3 in the retrieved doc), but the retrieved category is "
                 "MEDIUM confidence and the access pattern (interactive editor, single open, no subsequent write "
@@ -2130,6 +2903,7 @@ def seed_demo_batches():
             "response": (
                 "VERDICT: THREAT\n"
                 "SEVERITY: 4\n"
+                "CONFIDENCE: HIGH\n"
                 "ANALYSIS: Process cnfg_updater (PID 4821, spawned from an interactive bash at PPID 4790, uid 1000) "
                 "called setresuid(ruid=1000, euid=0, suid=0), successfully transitioning from an unprivileged shell "
                 "to root without going through sudo/pkexec or any setuid binary. This matches the Privilege "
@@ -2150,6 +2924,7 @@ def seed_demo_batches():
             "response": (
                 "VERDICT: THREAT\n"
                 "SEVERITY: 5\n"
+                "CONFIDENCE: HIGH\n"
                 "ANALYSIS: Immediately after the privilege escalation in the prior window (same COMM cnfg_updater, "
                 "now PID 4903, root), the process executed code from an anonymous memfd (memfd:a3f21c (deleted)) "
                 "with no backing file on disk, a textbook fileless-execution technique used to evade file-based "
@@ -2170,6 +2945,7 @@ def seed_demo_batches():
             "response": (
                 "VERDICT: THREAT\n"
                 "SEVERITY: 5\n"
+                "CONFIDENCE: HIGH\n"
                 "ANALYSIS: PID 4903 (the same fileless payload from the previous batch, now running as root) "
                 "opened an outbound TCP connection from 10.0.2.15:51422 to 185.220.101.47:4444, and the "
                 "kernel-level Network Suspicious probe independently flagged the same PID/UID pair on that "
@@ -2190,6 +2966,7 @@ def seed_demo_batches():
             "response": (
                 "VERDICT: SUSPICIOUS\n"
                 "SEVERITY: 3\n"
+                "CONFIDENCE: MEDIUM\n"
                 "ANALYSIS: curl (PID 5210, uid 1000, PPID 5188) connected to /var/run/docker.sock, matching the "
                 "Docker Socket Access category (Base Criticality Level 3, MEDIUM confidence retrieved). "
                 "Unprivileged access to the Docker socket is a known container-escape / privilege-escalation "
@@ -2211,6 +2988,7 @@ def seed_demo_batches():
             "response": (
                 "VERDICT: THREAT\n"
                 "SEVERITY: 4\n"
+                "CONFIDENCE: HIGH\n"
                 "ANALYSIS: The same root-owned process (upd8r, PID 4903, descendant of the PID 4821 chain flagged "
                 "as THREAT twice already in this session) truncated /var/log/auth.log and "
                 "/home/cerise/.bash_history immediately after the C2 beacon in the prior batch. This matches the "
@@ -2234,6 +3012,7 @@ def seed_demo_batches():
             "response": (
                 "VERDICT: THREAT\n"
                 "SEVERITY: 5\n"
+                "CONFIDENCE: HIGH\n"
                 "ANALYSIS: SENSOR HEALTH WARNING: the root-owned upd8r (PID 4903), the same process that "
                 "truncated the logs in the prior batch, sent three SIGKILL signals (signal 9) to bpftrace "
                 "processes (target PIDs 811, 818 and 821), and the log_tampering, sensitive_file_acess and "
@@ -2257,6 +3036,7 @@ def seed_demo_batches():
             "response": (
                 "VERDICT: THREAT\n"
                 "SEVERITY: 5\n"
+                "CONFIDENCE: MEDIUM\n"
                 "ANALYSIS: TELEMETRY AUTHENTICATION WARNING: 15 frames were rejected on the channel of the "
                 "log_tampering sensor, which was killed in the previous batch (12 bad_mac and 3 replay). A "
                 "root attacker who already terminated the sensors is trying to inject forged telemetry or "
@@ -2268,6 +3048,39 @@ def seed_demo_batches():
             ),
             "rag": {"category": "log_tampering", "confidence": "MEDIUM", "score": 0.6, "dense_similarity": 0.58, "categories": ["log_tampering"], "hyde_degraded": False},
             "tokens": 262, "duration": 5.8,
+        },
+        {
+            "events": [
+                '[ebpf:ch9] TIME: 13:07:01  COMM: chmod            PID: 2072     PPID: 2071     UID: 1000   PATH: /tmp/rex_box/WTEpZSFwgb FLAGS: [CHMOD_CALLED]',
+                '[ebpf:ch9] TIME: 13:07:01  COMM: nohup            PID: 2074     PPID: 2071     UID: 1000   PATH: /tmp/rex_box/WTEpZSFwgb FLAGS: [SUSPICIOUS_PATH]',
+                '[ebpf:ch6] {"e":"dns_proc","c":"WTEpZSFwgb","p":2074,"u":1000,"sp":41070}',
+                '[ebpf:ch6] {"e":"dns_proc","c":"WTEpZSFwgb","p":2074,"u":1000,"sp":46499}',
+                '[ebpf:ch6] {"e":"dns_proc","c":"WTEpZSFwgb","p":2074,"u":1000,"sp":33233}',
+                '[network:ch10] {"packet_number": 2012, "timestamp": "2026-12-10T16:07:02.518816+00:00", "ethernet": {"src_mac": "00:00:00:00:00:00", "dst_mac": "00:00:00:00:00:00", "type": "0x800"}, "network": {"version": 4, "src_ip": "127.0.0.1", "dst_ip": "127.0.0.53", "protocol_number": 17, "protocol_name": "UDP", "ttl": 64, "tos": 0, "identification": 51479, "flags": "DF", "fragment_offset": 0, "total_length": 55, "header_length": 20}, "transport": {"protocol": "UDP", "src_port": 41070, "dst_port": 53, "length": 35, "checksum": 65130}, "dns": {"id": 51628, "is_response": false, "opcode": 0, "rcode": 0, "queries": [{"name": "ipinfo.io", "type": 28, "class": 1}]}, "payload": {"size_bytes": 0}, "services": {"src_service": null, "dst_service": "domain"}, "process": {"pid": 664, "name": "systemd-resolved", "exe": "/lib/systemd/systemd-resolved", "cmdline": ["/lib/systemd/systemd-resolved"], "username": "systemd-resolve", "status": "sleeping", "create_time": "2026-12-10T16:02:39.630000+00:00", "ppid": 1}, "direction": "outbound", "raw_packet_size": 69}',
+                '[network:ch10] {"packet_number": 2028, "timestamp": "2026-12-10T16:07:02.534085+00:00", "ethernet": {"src_mac": "00:00:00:00:00:00", "dst_mac": "00:00:00:00:00:00", "type": "0x800"}, "network": {"version": 4, "src_ip": "127.0.0.1", "dst_ip": "127.0.0.53", "protocol_number": 17, "protocol_name": "UDP", "ttl": 64, "tos": 0, "identification": 32974, "flags": "DF", "fragment_offset": 0, "total_length": 64, "header_length": 20}, "transport": {"protocol": "UDP", "src_port": 46499, "dst_port": 53, "length": 44, "checksum": 65139}, "dns": {"id": 1022, "is_response": false, "opcode": 0, "rcode": 0, "queries": [{"name": "ipv4.icanhazip.com", "type": 28, "class": 1}]}, "payload": {"size_bytes": 0}, "services": {"src_service": null, "dst_service": "domain"}, "process": {"pid": 664, "name": "systemd-resolved", "exe": "/lib/systemd/systemd-resolved", "cmdline": ["/lib/systemd/systemd-resolved"], "username": "systemd-resolve", "status": "sleeping", "create_time": "2026-12-10T16:02:39.630000+00:00", "ppid": 1}, "direction": "outbound", "raw_packet_size": 78}',
+                '[network:ch10] {"packet_number": 2044, "timestamp": "2026-12-10T16:07:02.541085+00:00", "ethernet": {"src_mac": "00:00:00:00:00:00", "dst_mac": "00:00:00:00:00:00", "type": "0x800"}, "network": {"version": 4, "src_ip": "127.0.0.1", "dst_ip": "127.0.0.53", "protocol_number": 17, "protocol_name": "UDP", "ttl": 64, "tos": 0, "identification": 34167, "flags": "DF", "fragment_offset": 0, "total_length": 61, "header_length": 20}, "transport": {"protocol": "UDP", "src_port": 33233, "dst_port": 53, "length": 41, "checksum": 65136}, "dns": {"id": 28463, "is_response": false, "opcode": 0, "rcode": 0, "queries": [{"name": "www.trackip.net", "type": 28, "class": 1}]}, "payload": {"size_bytes": 0}, "services": {"src_service": null, "dst_service": "domain"}, "process": {"pid": 664, "name": "systemd-resolved", "exe": "/lib/systemd/systemd-resolved", "cmdline": ["/lib/systemd/systemd-resolved"], "username": "systemd-resolve", "status": "sleeping", "create_time": "2026-12-10T16:02:39.630000+00:00", "ppid": 1}, "direction": "outbound", "raw_packet_size": 75}',
+            ]
+            + [heartbeat_line(name, 10) for name in sorted(sensor_ports)],
+            "response": (
+                "VERDICT: THREAT\n"
+                "SEVERITY: 4\n"
+                "CONFIDENCE: HIGH\n"
+                "ANALYSIS: I agree with the suspicious_exec category. The non-baseline eBPF events show a single "
+                "uid=1000 process, chmod (pid 2072) setting permissions on /tmp/rex_box/WTEpZSFwgb at 13:07:01, "
+                "followed immediately by nohup (pid 2074, PPID 2071) executing that same 32-bit Go ELF binary "
+                "(Ransomware.Rex) with the SUSPICIOUS_PATH flag. This matches execution from a globally writable "
+                "directory, a randomly generated binary name matching no known software, and a "
+                "make-executable-then-run sequence in the same session.\n\n"
+                "I partially agree with network_suspicious. At 16:07:02Z, the same process (pid 2074, WTEpZSFwgb) "
+                "issued DNS queries attributed via dns_proc to ipinfo.io, ipv4.icanhazip.com and www.trackip.net "
+                "through the local 127.0.0.53 stub instead of being misattributed to systemd-resolved. These are "
+                "IP-geolocation and external-IP-check services commonly used by worms and P2P ransomware like "
+                "Linux.Rex to fingerprint the host before scanning. Because the VM is network-isolated, no "
+                "outbound TCP connection succeeded, stopping severity at 4 rather than 5. Preserve "
+                "/tmp/rex_box/WTEpZSFwgb and inspect pid 2074."
+            ),
+            "rag": {"category": "suspicious_exec", "confidence": "MEDIUM", "score": 0.99, "dense_similarity": 0.44, "categories": ["suspicious_exec", "network_suspicious"], "hyde_degraded": False},
+            "tokens": 156, "duration": 11.1,
         },
     ]
 
@@ -2292,10 +3105,16 @@ def seed_demo_batches():
             "event_count": len(b["events"]),
             "response": b["response"],
             "attack": None,
+            "classification": classify_batch_response(
+                b["response"],
+                ClassificationContext(rag=b["rag"], external=False),
+            ).to_dict(),
             "status": "complete",
             "tokens": b["tokens"],
             "duration": b["duration"],
             "rag": b["rag"],
+            "llm_provider": DEMO_LLM_PROVIDER,
+            "llm_model": DEMO_LLM_MODEL,
         })
 
     external_raw = [
@@ -2321,6 +3140,7 @@ def seed_demo_batches():
             "response": (
                 "VERDICT: THREAT\n"
                 "SEVERITY: 5\n"
+                "CONFIDENCE: HIGH\n"
                 "ANALYSIS: The log shows the full execution phase of a hypervisor-targeting ransomware. The binary "
                 "uswW7SbL (PID 163) was started with --encryption_path=/vmfs/volumes, then its child shells ran "
                 "esxcli vm process list, esxcli vm process kill --type=force --world-id=5337229 and pkill -9 vmx-*, "
@@ -2371,6 +3191,7 @@ def seed_demo_batches():
             "response": (
                 "VERDICT: SAFE\n"
                 "SEVERITY: 1\n"
+                "CONFIDENCE: HIGH\n"
                 "ANALYSIS: All activity belongs to a scheduled backup job. cron (PID 612) started "
                 "nightly-backup.sh, which ran rsync -a --delete from /srv/data to /mnt/backup/daily and tar -czf to "
                 "produce srv-data.tar.gz, then exited with status 0. The files are read from the source and written "
@@ -2395,11 +3216,17 @@ def seed_demo_batches():
             "analyzed_events": len(b["events"]),
             "response": b["response"],
             "attack": None,
+            "classification": classify_batch_response(
+                b["response"],
+                ClassificationContext(rag=b["rag"], search=b["search"], external=True),
+            ).to_dict(),
             "search": b["search"],
             "status": "complete",
             "tokens": b["tokens"],
             "duration": b["duration"],
             "rag": b["rag"],
+            "llm_provider": DEMO_LLM_PROVIDER,
+            "llm_model": DEMO_LLM_MODEL,
         })
 
     for batch, ids in zip(batches, DEMO_ATTACK_IDS_MAIN):
@@ -2423,6 +3250,7 @@ def seed_demo_batches():
         state.ports = [f"/dev/pts/{n}" for n in range(7, 18)]
         state.host_ports = state.ports[:9]
         state.supervisor_ports = state.ports[9:]
+        state.final_report = _empty_final_report_state()
 
 
 def main():

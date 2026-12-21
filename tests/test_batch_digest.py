@@ -1294,3 +1294,29 @@ class ChmodAggTests(unittest.TestCase):
         self.assertIn("count=500", ranked_headlines(result.text)[0])
         self.assertIn("targets (1 distinct): /tmp/same", result.text)
         self.assertNotIn("/tmp/same(2)", result.text)
+
+
+class NetworkSupervisorTelemetryTests(unittest.TestCase):
+    def test_network_supervisor_heartbeat_and_auth_fail_parse_and_track(self):
+        hb0 = '[network] {"e":"hb","s":"network_supervisor","q":0,"a":1}'
+        hb1 = '[network] {"e":"hb","s":"network_supervisor","q":1,"a":0}'
+        auth_err = '[network] {"e":"auth_fail","why":"bad_mac","n":2}'
+        mode_banner = "[network] authenticated mode"
+        ebpf_mode_banner = "[ebpf] legacy mode"
+
+        self.assertEqual(parse_event(mode_banner).kind, "banner")
+        self.assertEqual(parse_event(ebpf_mode_banner).kind, "banner")
+        self.assertTrue(is_control_noise(parse_event(hb0)))
+
+        result = build_digest(
+            [mode_banner, ebpf_mode_banner, hb0, hb1, auth_err],
+            expected_sensors=("network_supervisor", "log_tampering"),
+        )
+        self.assertEqual(result.stats["unparsed"], 0)
+        self.assertEqual(result.stats["heartbeat_sensors"], ["network_supervisor"])
+        self.assertEqual(result.stats["silent_sensors"], ["log_tampering"])
+        self.assertTrue(result.stats["sensor_health"]["network_supervisor"]["dead"])
+        self.assertEqual(result.stats["auth_failures"], 2)
+        self.assertIn("SENSOR DEAD", result.text)
+        self.assertIn("network_supervisor", result.text)
+        self.assertIn("TELEMETRY AUTHENTICATION WARNING: 2 telemetry frame(s)", result.text)

@@ -419,7 +419,7 @@ def spawn_process(binary_name, ports):
         print(f"[pipeline_web] Warning: {binary_path} not found, skipping")
         return None
     cmd = [binary_path] + ports
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    proc = subprocess.Popen(cmd, cwd=script_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
     return proc
 
 

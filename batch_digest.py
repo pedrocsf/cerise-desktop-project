@@ -238,7 +238,7 @@ SYSCALL_PATTERN = re.compile(
     r"^(\d{2}:\d{2}:\d{2})\s+(.+?)\s+(\d+)\s+(\d+)\s+(\d+)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+(.*))?$"
 )
 BANNER_PATTERN = re.compile(
-    r"^(?:Attaching\s+\d+\s+probes?\b.*|Monitoring\s.*|Waiting for encrypted\s.*|TIME\s+COMM\s+PID\b.*)$"
+    r"^(?:Attaching\s+\d+\s+probes?\b.*|Monitoring\s.*|Waiting for encrypted\s.*|TIME\s+COMM\s+PID\b.*|(?:authenticated|legacy)\s+mode)$"
 )
 TRAILING_FLAGS_PATTERN = re.compile(r"(?:\s+\[\w+\])+\s*$")
 BRACKET_FLAG_PATTERN = re.compile(r"\[(\w+)\]")

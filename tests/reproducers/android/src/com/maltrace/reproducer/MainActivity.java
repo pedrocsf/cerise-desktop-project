@@ -19,7 +19,17 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        final Intent intent = getIntent();
+        handleIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIntent(intent);
+    }
+
+    private void handleIntent(Intent intent) {
         final String action = intent != null ? intent.getStringExtra("action") : "";
         if (action == null || action.isEmpty()) {
             return;
@@ -33,12 +43,6 @@ public class MainActivity extends Activity {
     }
 
     private void dispatchAction(String action) {
-        if ("dns".equals(action) || "all".equals(action)) {
-            triggerDns();
-        }
-        if ("tcp".equals(action) || "all".equals(action)) {
-            triggerTcp();
-        }
         if ("dex".equals(action) || "all".equals(action)) {
             triggerDexFile();
         }
@@ -47,6 +51,12 @@ public class MainActivity extends Activity {
         }
         if ("exec".equals(action) || "all".equals(action)) {
             triggerExec();
+        }
+        if ("tcp".equals(action) || "all".equals(action)) {
+            triggerTcp();
+        }
+        if ("dns".equals(action) || "all".equals(action)) {
+            triggerDns();
         }
     }
 

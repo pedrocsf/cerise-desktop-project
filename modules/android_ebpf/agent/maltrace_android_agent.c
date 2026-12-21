@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -21,6 +22,7 @@ enum {
     MAX_UID_ENTRIES = 1024,
     MAX_PACKAGE_NAME_LEN = 128,
     MAX_BPF_OBJECTS = 8,
+    MAX_BPF_LINKS = 32,
     OUTPUT_QUEUE_CAPACITY = 1024,
     MAX_LINE_BYTES = 1024,
     HEARTBEAT_DEFAULT_SECONDS = 5,
@@ -309,6 +311,28 @@ static const char *event_name_for(u32 type)
     }
 }
 
+static int is_external_ipv4(uint32_t addr_be)
+{
+    uint32_t ip = ntohl(addr_be);
+    uint8_t a = (uint8_t)(ip >> 24);
+    uint8_t b = (uint8_t)((ip >> 16) & 0xff);
+    if (a == 10 || a == 127 || a == 0)
+        return 0;
+    if (a == 169 && b == 254)
+        return 0;
+    if (a == 172 && b >= 16 && b <= 31)
+        return 0;
+    if (a == 192 && b == 168)
+        return 0;
+    return 1;
+}
+
+static int is_ipv4_mapped_v6(const u8 ip6[16])
+{
+    static const u8 prefix[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    return memcmp(ip6, prefix, 12) == 0;
+}
+
 static void format_android_event_json(struct agent_context *ctx, const struct android_event *evt, char *out, size_t cap)
 {
     char ts[16];
@@ -318,6 +342,7 @@ static void format_android_event_json(struct agent_context *ctx, const struct an
     char path_esc[ANDROID_PATH_LEN * 2];
     char detail_esc[ANDROID_DETAIL_LEN * 2];
     char ip_str[INET6_ADDRSTRLEN];
+    u32 flags = evt->flags;
 
     format_utc_clock(ts, sizeof(ts));
     resolve_uid_package(&ctx->uid_table, evt->uid, pkg_raw, sizeof(pkg_raw));
@@ -331,8 +356,20 @@ static void format_android_event_json(struct agent_context *ctx, const struct an
         struct in_addr addr4;
         addr4.s_addr = evt->ip_v4;
         (void)inet_ntop(AF_INET, &addr4, ip_str, sizeof(ip_str));
+        if (evt->type == EVT_NET_CONN && is_external_ipv4(evt->ip_v4))
+            flags |= AND_FLAG_EXTERNAL;
     } else if (evt->family == AF_INET6) {
-        (void)inet_ntop(AF_INET6, evt->ip_v6, ip_str, sizeof(ip_str));
+        if (is_ipv4_mapped_v6(evt->ip_v6)) {
+            struct in_addr addr4;
+            memcpy(&addr4.s_addr, evt->ip_v6 + 12, 4);
+            (void)inet_ntop(AF_INET, &addr4, ip_str, sizeof(ip_str));
+            if (evt->type == EVT_NET_CONN && is_external_ipv4(addr4.s_addr))
+                flags |= AND_FLAG_EXTERNAL;
+        } else {
+            (void)inet_ntop(AF_INET6, evt->ip_v6, ip_str, sizeof(ip_str));
+            if (evt->type == EVT_NET_CONN && (evt->ip_v6[0] & 0xe0) == 0x20)
+                flags |= AND_FLAG_EXTERNAL;
+        }
     }
 
     if (evt->type == EVT_SENSOR_TAMPER) {
@@ -368,7 +405,7 @@ static void format_android_event_json(struct agent_context *ctx, const struct an
         ip_str,
         (unsigned int)evt->port,
         (unsigned int)evt->proto,
-        evt->flags,
+        flags,
         evt->count,
         evt->target_pid,
         evt->binder_code,
@@ -496,6 +533,21 @@ static int run_self_test(void)
         return 1;
     }
 
+    struct android_event v6_mapped;
+    memset(&v6_mapped, 0, sizeof(v6_mapped));
+    v6_mapped.type = EVT_NET_CONN;
+    v6_mapped.uid = 10142;
+    v6_mapped.family = AF_INET6;
+    v6_mapped.port = 4444;
+    v6_mapped.proto = 6;
+    (void)inet_pton(AF_INET6, "::ffff:198.51.100.47", v6_mapped.ip_v6);
+    char mapped_out[MAX_LINE_BYTES];
+    format_android_event_json(&ctx, &v6_mapped, mapped_out, sizeof(mapped_out));
+    if (!strstr(mapped_out, "\"ip\":\"198.51.100.47\"") || !strstr(mapped_out, "\"f\":1")) {
+        fprintf(stderr, "self-test failed: v4-mapped v6 normalization: %s\n", mapped_out);
+        return 1;
+    }
+
     const char *test_key = "00112233445566778899aabbccddeeff";
     if (fa_derive_keys(test_key, &ctx.keys) != FA_OK) {
         fprintf(stderr, "self-test failed: fa_derive_keys\n");
@@ -589,6 +641,9 @@ int main(int argc, char **argv)
 
     (void)parse_packages_list_file(ctx.packages_list_path, &ctx.uid_table);
 
+    struct rlimit rlim = { RLIM_INFINITY, RLIM_INFINITY };
+    (void)setrlimit(RLIMIT_MEMLOCK, &rlim);
+
     struct libbpf_api api;
     if (load_libbpf_api(&api) != 0) {
         fprintf(stderr, "libbpf.so.1 not available\n");
@@ -605,15 +660,20 @@ int main(int argc, char **argv)
 
     struct bpf_object *objects[MAX_BPF_OBJECTS] = {0};
     struct ring_buffer *ringbufs[MAX_BPF_OBJECTS] = {0};
+    struct bpf_link *links[MAX_BPF_LINKS] = {0};
     size_t loaded_count = 0;
+    size_t link_count = 0;
 
     for (size_t i = 0; obj_names[i] != NULL && loaded_count < MAX_BPF_OBJECTS; i++) {
         char path[512];
         snprintf(path, sizeof(path), "%s/%s", bpf_dir, obj_names[i]);
         struct bpf_object *obj = api.open_file(path, NULL);
-        if (!obj)
+        if (!obj) {
+            fprintf(stderr, "failed to open %s\n", path);
             continue;
+        }
         if (api.load(obj) != 0) {
+            fprintf(stderr, "failed to load %s\n", path);
             api.close(obj);
             continue;
         }
@@ -628,8 +688,11 @@ int main(int argc, char **argv)
             populate_critical_service_pids(&api, api.map_fd(svc_map));
 
         struct bpf_program *prog = NULL;
-        while ((prog = api.next_program(obj, prog)) != NULL)
-            (void)api.attach(prog);
+        while ((prog = api.next_program(obj, prog)) != NULL) {
+            struct bpf_link *link = api.attach(prog);
+            if (link && link_count < MAX_BPF_LINKS)
+                links[link_count++] = link;
+        }
 
         struct bpf_map *ev_map = api.find_map_by_name(obj, "events");
         if (ev_map)
@@ -663,6 +726,10 @@ int main(int argc, char **argv)
     }
 
     emit_heartbeat(&ctx, 0);
+    for (size_t i = 0; i < link_count; i++) {
+        if (links[i] && api.link_destroy)
+            api.link_destroy(links[i]);
+    }
     for (size_t i = 0; i < loaded_count; i++) {
         if (ringbufs[i])
             api.ringbuf_free(ringbufs[i]);

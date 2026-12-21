@@ -209,6 +209,8 @@ class AndroidDataTests(unittest.TestCase):
         self.assertIn("-read-only", cmd)
         self.assertIn("-no-snapshot-save", cmd)
         self.assertIn("-tcpdump", cmd)
+        self.assertIn("-wifi-user-mode-options", cmd)
+        self.assertIn("-network-user-mode-options", cmd)
         self.assertIn("restrict=on", " ".join(cmd))
 
         pkgs = parse_packages_list_text("com.evil.banker 10142 0 /data/user/0/com.evil.banker default\n")

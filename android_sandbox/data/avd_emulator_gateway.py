@@ -129,7 +129,12 @@ def build_emulator_command(
     elif config.network_policy == NETWORK_POLICY_ISOLATED:
         cmd.extend(["-dns-server", "198.51.100.1"])
     if config.detonation or config.network_policy in (NETWORK_POLICY_ISOLATED, NETWORK_POLICY_SINKHOLE):
-        cmd.extend(["-qemu", "-netdev", "user,id=maltrace_iso,restrict=on"])
+        cmd.extend([
+            "-wifi-user-mode-options",
+            "restrict=on",
+            "-network-user-mode-options",
+            "restrict=on",
+        ])
     return cmd
 
 

@@ -1,0 +1,164 @@
+#define MASS_FILE_OPS_THRESHOLD 50
+#define OPEN_WRITE_FLAGS 0x643
+
+BEGIN
+{
+    @noff = 0;
+}
+
+lsm:file_open
+{
+    $flags = (uint32)args->file->f_flags;
+    if (($flags & OPEN_WRITE_FLAGS) == 0)
+    {
+        return;
+    }
+    @cnt[pid, 3] += 1;
+    if (@cnt[pid, 3] >= MASS_FILE_OPS_THRESHOLD && @flag[pid, 3] == 0)
+    {
+        @flag[pid, 3] = 1;
+        $slot = @noff;
+        if ($slot < 32)
+        {
+            @offpid[$slot] = pid;
+            @offop[$slot] = 3;
+            @offcomm[$slot] = comm;
+            @offuid[$slot] = uid;
+            @noff = $slot + 1;
+        }
+    }
+    $target = path(args->file->f_path);
+    if (strcontains($target, "/.config/autostart/") ||
+        strncmp($target, "/etc/cron", 9) == 0 ||
+        strncmp($target, "/var/spool/cron/", 16) == 0 ||
+        strncmp($target, "/etc/systemd/system/", 20) == 0 ||
+        strncmp($target, "/lib/systemd/system/", 20) == 0 ||
+        strcontains($target, "/.config/systemd/user/") ||
+        $target == "/etc/rc.local" ||
+        strncmp($target, "/etc/init.d/", 12) == 0 ||
+        strcontains($target, "/.bashrc") ||
+        strcontains($target, "/.profile") ||
+        strcontains($target, "/.bash_profile") ||
+        strcontains($target, "/.xinitrc") ||
+        strcontains($target, "/.xprofile") ||
+        strncmp($target, "/etc/profile.d/", 15) == 0 ||
+        $target == "/etc/ld.so.preload")
+    {
+        $ppid = curtask->real_parent->pid;
+        printf("{\"e\":\"persistence\",\"c\":\"%s\",\"p\":%d,\"pp\":%d,\"u\":%d,\"op\":\"open_write\",\"f\":\"%s\"}\n",
+               comm, pid, $ppid, uid, $target);
+    }
+}
+
+lsm:inode_rename
+{
+    @cnt[pid, 1] += 1;
+    if (@cnt[pid, 1] >= MASS_FILE_OPS_THRESHOLD && @flag[pid, 1] == 0)
+    {
+        @flag[pid, 1] = 1;
+        $slot = @noff;
+        if ($slot < 32)
+        {
+            @offpid[$slot] = pid;
+            @offop[$slot] = 1;
+            @offcomm[$slot] = comm;
+            @offuid[$slot] = uid;
+            @noff = $slot + 1;
+        }
+    }
+    $parent_name = str(args->new_dentry->d_parent->d_name.name);
+    if ($parent_name == "autostart" ||
+        $parent_name == "cron.d" ||
+        $parent_name == "crontabs" ||
+        $parent_name == "system" ||
+        $parent_name == "init.d" ||
+        $parent_name == "profile.d")
+    {
+        $ppid = curtask->real_parent->pid;
+        printf("{\"e\":\"persistence\",\"c\":\"%s\",\"p\":%d,\"pp\":%d,\"u\":%d,\"op\":\"rename\",\"f\":\"/%s/%s\"}\n",
+               comm, pid, $ppid, uid, $parent_name, str(args->new_dentry->d_name.name));
+    }
+}
+
+lsm:inode_unlink
+{
+    @cnt[pid, 2] += 1;
+    if (@cnt[pid, 2] >= MASS_FILE_OPS_THRESHOLD && @flag[pid, 2] == 0)
+    {
+        @flag[pid, 2] = 1;
+        $slot = @noff;
+        if ($slot < 32)
+        {
+            @offpid[$slot] = pid;
+            @offop[$slot] = 2;
+            @offcomm[$slot] = comm;
+            @offuid[$slot] = uid;
+            @noff = $slot + 1;
+        }
+    }
+}
+
+lsm:path_chmod
+{
+    @cnt[pid, 4] += 1;
+    if (@cnt[pid, 4] >= MASS_FILE_OPS_THRESHOLD && @flag[pid, 4] == 0)
+    {
+        @flag[pid, 4] = 1;
+        $slot = @noff;
+        if ($slot < 32)
+        {
+            @offpid[$slot] = pid;
+            @offop[$slot] = 4;
+            @offcomm[$slot] = comm;
+            @offuid[$slot] = uid;
+            @noff = $slot + 1;
+        }
+    }
+    $target = path(args->path);
+    if (strcontains($target, "/.config/autostart/") ||
+        strncmp($target, "/etc/cron", 9) == 0 ||
+        strncmp($target, "/etc/systemd/system/", 20) == 0 ||
+        strncmp($target, "/etc/init.d/", 12) == 0)
+    {
+        $ppid = curtask->real_parent->pid;
+        printf("{\"e\":\"persistence\",\"c\":\"%s\",\"p\":%d,\"pp\":%d,\"u\":%d,\"op\":\"chmod\",\"f\":\"%s\"}\n",
+               comm, pid, $ppid, uid, $target);
+    }
+}
+
+interval:s:1
+{
+    $i = 0;
+    $total = (int64)@noff;
+    while ($i < 32 && $i < $total)
+    {
+        $p = @offpid[$i];
+        $op = @offop[$i];
+        $n = @cnt[$p, $op];
+        if ($n >= MASS_FILE_OPS_THRESHOLD)
+        {
+            $op_name = $op == 1 ? "rename" : ($op == 2 ? "unlink" : ($op == 3 ? "open_write" : "chmod"));
+            printf("{\"e\":\"mass_file_ops\",\"c\":\"%s\",\"p\":%d,\"u\":%d,\"op\":\"%s\",\"n\":%d,\"w\":1}\n",
+                   @offcomm[$i], $p, @offuid[$i], $op_name, $n);
+        }
+        delete(@offpid[$i]);
+        delete(@offop[$i]);
+        delete(@offcomm[$i]);
+        delete(@offuid[$i]);
+        $i += 1;
+    }
+    clear(@cnt);
+    clear(@flag);
+    @noff = 0;
+}
+
+END
+{
+    clear(@cnt);
+    clear(@flag);
+    clear(@offpid);
+    clear(@offop);
+    clear(@offcomm);
+    clear(@offuid);
+    clear(@noff);
+}

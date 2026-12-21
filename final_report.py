@@ -987,7 +987,7 @@ def build_final_report_data(
     opts = options if options is not None else FinalReportOptions()
     selected = select_complete_batches(batches, batch_ids=opts.batch_ids)
     if not selected:
-        raise FinalReportError("No completed batches available to build a final report")
+        raise FinalReportError("No completed batches available to build a session report")
 
     entries = [_normalize_batch_entry(batch) for batch in selected]
     flagged_entries = [

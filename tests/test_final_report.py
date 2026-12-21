@@ -461,10 +461,10 @@ class PipelineFinalReportEndpointTests(unittest.TestCase):
         tex_status, tex_headers, tex_body = self._request("GET", "/api/report/final.tex")
         self.assertEqual(tex_status, 200)
         tex_text = tex_body.decode("utf-8")
-        self.assertIn("Consolidated Run Analysis Report", tex_text)
+        self.assertIn("Session Report", tex_text)
         self.assertIn("185.220.101.47", tex_text)
         self.assertIn("WTEpZSFwgb", tex_text)
-        self.assertIn("maltrace_final_report.tex", tex_headers.get("Content-Disposition", ""))
+        self.assertIn("maltrace_session_report.tex", tex_headers.get("Content-Disposition", ""))
 
         if PDFLATEX_AVAILABLE:
             pdf_status, pdf_headers, pdf_body = self._request("GET", "/api/report/final.pdf")

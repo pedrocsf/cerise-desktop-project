@@ -729,8 +729,8 @@ def _render_preamble_document(
 def _render_preamble(report_data: Dict[str, Any]) -> str:
     label = report_data["label"]
     return _render_preamble_document(
-        pdf_title=f"MalTrace Analysis Report - {label}",
-        header_subtitle="Telemetry Analysis Report",
+        pdf_title=f"MalTrace Batch Report - {label}",
+        header_subtitle="Batch Report",
         header_label=label,
         generated_at=report_data["generated_at"],
     )
@@ -758,7 +758,7 @@ def _render_section_executive_summary(report_data: Dict[str, Any]) -> str:
     conf_color = _confidence_color(confidence)
     severity_text = format_severity_display(severity)
     is_android = report_data.get("platform") == "android"
-    banner_title = "Android Security Analysis Report" if is_android else "Security Analysis Report"
+    banner_title = "Android Batch Report" if is_android else "Batch Report"
     analysis_kind = "External Log Upload" if report_data["external"] else ("Android Dynamic Telemetry Batch" if is_android else "Live Telemetry Batch")
     llm_label = f"{report_data['llm_provider']} / {report_data['llm_model']}"
     duration_text = f"{report_data['duration']} s"
@@ -1169,7 +1169,7 @@ def _render_final_section_executive_summary(final_data: Dict[str, Any]) -> str:
 
     lines = [
         *_render_document_banner(
-            "Consolidated Run Analysis Report",
+            "Session Report",
             f"{final_data['total_batches']} completed batch(es) -- {len(final_data['flagged_batch_ids'])} suspicious/threat",
         ),
         r"\reportsection{1. Run Executive Summary}",
@@ -1459,11 +1459,11 @@ def _render_final_section_appendix(final_data: Dict[str, Any]) -> str:
 
 
 def render_final_report_latex(final_data: dict) -> str:
-    header_label = f"Consolidated Run ({final_data['total_batches']} batches)"
+    header_label = f"Session ({final_data['total_batches']} batches)"
     parts = [
         _render_preamble_document(
-            pdf_title=f"MalTrace Consolidated Run Report - {final_data['total_batches']} batches",
-            header_subtitle="Consolidated Run Analysis Report",
+            pdf_title=f"MalTrace Session Report - {final_data['total_batches']} batches",
+            header_subtitle="Session Report",
             header_label=header_label,
             generated_at=final_data["generated_at"],
         ),

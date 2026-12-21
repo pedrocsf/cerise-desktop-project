@@ -109,7 +109,7 @@ class AndroidDigestAndCoreTests(unittest.TestCase):
             },
         }
         tex = report_pdf.build_analysis_tex(batch)
-        self.assertIn("Android Security Analysis Report", tex)
+        self.assertIn("Android Batch Report", tex)
         self.assertIn("Android Target APK", tex)
         self.assertIn("Mobile (Android)", tex)
         self.assertNotIn(r"\input{/etc/passwd}", tex)

@@ -574,7 +574,7 @@ class PipelineReportEndpointTests(unittest.TestCase):
         self.assertIn("application/x-tex", self._header(headers, "Content-Type"))
         disposition = self._header(headers, "Content-Disposition")
         self.assertIn("attachment", disposition)
-        self.assertIn('filename="maltrace_batch_0001.tex"', disposition)
+        self.assertIn('filename="maltrace_batch_report_0001.tex"', disposition)
         text = body.decode("utf-8")
         self.assertIn(r"\documentclass", text)
         self.assertIn(r"\reportsection{1. Executive Summary}", text)
@@ -586,7 +586,7 @@ class PipelineReportEndpointTests(unittest.TestCase):
         self.assertEqual(self._header(headers, "Content-Type"), "application/pdf")
         disposition = self._header(headers, "Content-Disposition")
         self.assertTrue(disposition.startswith("attachment;"))
-        self.assertIn('filename="maltrace_batch_0001.pdf"', disposition)
+        self.assertIn('filename="maltrace_batch_report_0001.pdf"', disposition)
         self.assertTrue(body.startswith(b"%PDF-"))
         self.assertGreater(len(body), 1000)
 
@@ -595,7 +595,7 @@ class PipelineReportEndpointTests(unittest.TestCase):
         self.assertEqual(self._header(headers_inline, "Content-Type"), "application/pdf")
         disposition_inline = self._header(headers_inline, "Content-Disposition")
         self.assertTrue(disposition_inline.startswith("inline;"))
-        self.assertIn('filename="maltrace_batch_0001.pdf"', disposition_inline)
+        self.assertIn('filename="maltrace_batch_report_0001.pdf"', disposition_inline)
         self.assertTrue(body_inline.startswith(b"%PDF-"))
         self.assertEqual(body, body_inline)
 
@@ -605,7 +605,7 @@ class PipelineReportEndpointTests(unittest.TestCase):
         self.assertIn("application/x-tex", self._header(headers, "Content-Type"))
         disposition = self._header(headers, "Content-Disposition")
         self.assertIn("attachment", disposition)
-        self.assertIn('filename="maltrace_external_0001.tex"', disposition)
+        self.assertIn('filename="maltrace_external_report_0001.tex"', disposition)
         text = body.decode("utf-8")
         self.assertIn("External Log Upload", text)
 
@@ -615,7 +615,7 @@ class PipelineReportEndpointTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(self._header(headers, "Content-Type"), "application/pdf")
         disposition = self._header(headers, "Content-Disposition")
-        self.assertIn('filename="maltrace_external_0001.pdf"', disposition)
+        self.assertIn('filename="maltrace_external_report_0001.pdf"', disposition)
         self.assertTrue(body.startswith(b"%PDF-"))
         self.assertGreater(len(body), 1000)
 

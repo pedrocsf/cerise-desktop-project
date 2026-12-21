@@ -112,7 +112,7 @@ FINAL_REPORT_STATUS_IDLE = "idle"
 FINAL_REPORT_STATUS_GENERATING = "generating"
 FINAL_REPORT_STATUS_READY = "ready"
 FINAL_REPORT_STATUS_ERROR = "error"
-FINAL_REPORT_FILENAME_PREFIX = "maltrace_final_report"
+FINAL_REPORT_FILENAME_PREFIX = "maltrace_session_report"
 
 DEMO_FINAL_SYNTHESIS = (
     "EXECUTIVE_SUMMARY: Across the 10 completed batches of this session, MalTrace recorded two distinct high-severity "
@@ -1453,7 +1453,7 @@ def start_final_report_generation(include_llm=True, batch_ids=None):
     with state.lock:
         selected = select_complete_batches(state.batches, batch_ids=batch_ids)
         if not selected:
-            raise FinalReportError("No completed batches available to build a final report")
+            raise FinalReportError("No completed batches available to build a session report")
         fingerprint = compute_batches_fingerprint(state.batches, batch_ids=batch_ids, include_llm=include_llm)
         fr = state.final_report
         if fr["status"] == FINAL_REPORT_STATUS_GENERATING:
@@ -2559,7 +2559,7 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
 
     def _send_report_bytes(self, body, fmt, batch_id, external, inline):
         scope = "external" if external else "batch"
-        filename = f"maltrace_{scope}_{batch_id:04d}.{fmt}"
+        filename = f"maltrace_{scope}_report_{batch_id:04d}.{fmt}"
         self._send_named_report_bytes(body, fmt, filename, inline)
 
     def handle_final_report_download(self, fmt, inline):
@@ -2570,7 +2570,7 @@ class DashboardHandler(http.server.BaseHTTPRequestHandler):
             tex_source = fr["tex"]
             cached_pdf = fr["pdf"]
         if status != FINAL_REPORT_STATUS_READY or not tex_source:
-            self.send_json({"error": "Final report is not ready; generate it first"}, 409)
+            self.send_json({"error": "Session report is not ready; generate it first"}, 409)
             return
         filename = f"{FINAL_REPORT_FILENAME_PREFIX}.{fmt}"
         if fmt == REPORT_FORMAT_TEX:
